@@ -147,3 +147,19 @@ bad_calls() {
   done < "$REPO/rootside/MANIFEST"
 }
 ok rb_root_callers_use_own_dir '[ -z "$(bad_calls)" ]'
+
+# --- review C1 (Task 13): the PiLNK OS build card holds root's copy; a root
+# build there is an image build (engine only: no config, no udev rule, not
+# enabled), whatever the unit's environment says
+if [ "$USERNS" = 1 ]; then
+  rb_setup; : > "$ST/image-hold"; rb_run PILNKRADIO_SKIP_CONFIG=
+  ok rb_held_card_builds_engine_only '[ "$RC" = 0 ] && grep -q "config step skipped" "$ROOT/out" && ! grep -q "systemctl enable pilnkradio" "$CALLS" && ! grep -q "systemctl restart pilnkradio" "$CALLS" && ! grep -q "99-pilnk-v4" "$CALLS"'
+  rb_setup; rb_run PILNKRADIO_SKIP_CONFIG=
+  ok rb_unheld_root_build_configures '[ "$RC" = 0 ] && ! grep -q "config step skipped" "$ROOT/out" && grep -q "sudo systemctl enable pilnkradio" "$CALLS"'
+  # --- review I3: the radio dongle install.sh chose is in the app's config.json;
+  # root reads it as data (serial shape only) when none is given
+  rb_setup; echo '{"dashboard_port": 5050, "vhf_serial": "00001090"}' > "$UH/pilnk/config.json"; rb_run PILNKRADIO_SKIP_CONFIG=
+  ok rb_serial_from_app_config 'grep -q "radio dongle: 00001090 (from the PiLNK config)" "$ROOT/out"'
+  rb_setup; echo '{"vhf_serial": "1090; touch /tmp/x"}' > "$UH/pilnk/config.json"; rb_run PILNKRADIO_SKIP_CONFIG=
+  ok rb_serial_bad_shape_ignored '! grep -q "from the PiLNK config" "$ROOT/out"'
+else skip rb_held_card_builds_engine_only; skip rb_serial_from_app_config; fi

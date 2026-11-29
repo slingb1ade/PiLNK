@@ -32,8 +32,10 @@
 # -> owning inode -> path (debugfs icheck/ncheck on the read-only partition).
 #   HIT <id> at <path>
 #   HIT <id> at offset <n> (free space | fs metadata | boot partition | ...)
-# A denylist hit inside a git-tracked file of the PiLNK clone
-# (/home/pilnk/pilnk) that is unchanged from HEAD is code already public on
+# A denylist hit inside a git-tracked file of a PiLNK clone (/home/pilnk/pilnk,
+# /home/pilnk-svc/pilnk) that is unchanged from HEAD, or inside a file of root's
+# signed copy (/var/lib/pilnk/signed/<name>/) unchanged from the commit its
+# .complete names in root's repo (/var/lib/pilnk/repo), is code already public on
 # GitHub: it prints "SKIP deny#N in <path> (public PiLNK file)" and does not
 # fail. Only a regular file counts (not a directory: its blocks hold file
 # names, deleted ones included), and only a hit inside the file's size (not in
@@ -72,7 +74,11 @@ unset PILNK_DIR
 
 MAXHITS=50     # HIT lines printed per pattern id; the rest are counted
 SCANCAP=5000   # hits per id the search hands over; beyond that they all fail
-CLONE=/home/pilnk/pilnk
+# PiLNK's public code on the card: the build clone, the pilnk-svc app clone
+# (Part B phase 2), and root's signed trees (checked against root's own repo at
+# the commit each tree's .complete names).
+CLONES=(/home/pilnk/pilnk /home/pilnk-svc/pilnk)
+SIGNED=/var/lib/pilnk/signed
 
 usage() { echo "usage: pilnk-image-verify.sh IMAGE [--denylist FILE]" >&2
           echo "       pilnk-image-verify.sh --root DIR --boot DIR --raw FILE [--ext4] [--denylist FILE]" >&2; exit 2; }
@@ -397,16 +403,37 @@ in_file() { # offset inode len
 # partial clone's missing objects are not lazy-fetched through the image's
 # remote: GIT_NO_LAZY_FETCH, and GIT_ALLOW_PROTOCOL=none for older git).
 declare -A PUBLIC
+# public_src PATH: sets SRC_GITDIR, SRC_REV and SRC_REL for a path inside
+# public PiLNK code, or fails
+public_src() { # path
+  local p="$1" c name rest v cm
+  for c in "${CLONES[@]}"; do
+    if [[ "$p" == "$c/"* ]]; then
+      [ -d "$ROOTDIR$c/.git" ] && [ ! -L "$ROOTDIR$c/.git" ] || return 1
+      SRC_GITDIR="$ROOTDIR$c/.git"; SRC_REV=HEAD; SRC_REL="${p#"$c/"}"; return 0
+    fi
+  done
+  if [[ "$p" == "$SIGNED/"*/* ]]; then
+    rest="${p#"$SIGNED/"}"; name="${rest%%/*}"; SRC_REL="${rest#*/}"
+    [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+    [ -d "$ROOTDIR/var/lib/pilnk/repo" ] && [ ! -L "$ROOTDIR/var/lib/pilnk/repo" ] || return 1
+    [ -f "$ROOTDIR$SIGNED/$name/.complete" ] && [ ! -L "$ROOTDIR$SIGNED/$name/.complete" ] || return 1
+    read -r v cm _ < "$ROOTDIR$SIGNED/$name/.complete" 2>/dev/null || return 1
+    [[ ${cm:-} =~ ^[0-9a-f]{40}$ ]] || return 1
+    SRC_GITDIR="$ROOTDIR/var/lib/pilnk/repo"; SRC_REV="$cm"; return 0
+  fi
+  return 1
+}
 same_as_head() { # path
-  local p="$1" rel repo="$ROOTDIR$CLONE" head blob
+  local p="$1" head blob
   [ -n "${PUBLIC[$p]:-}" ] && { [ "${PUBLIC[$p]}" = 1 ]; return; }
-  rel="${p#"$CLONE/"}"; PUBLIC[$p]=0
-  if [ -d "$repo/.git" ] && [ ! -L "$repo/.git" ] && command -v git >/dev/null 2>&1; then
+  PUBLIC[$p]=0
+  if public_src "$p" && command -v git >/dev/null 2>&1; then
     local g=(env -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES
              GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_OPTIONAL_LOCKS=0
              GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none
-             git --git-dir="$repo/.git" -c 'safe.directory=*' -c core.hooksPath=/dev/null -c core.fsmonitor=)
-    head=$("${g[@]}" rev-parse --verify -q "HEAD:$rel" 2>/dev/null) || head=""
+             git --git-dir="$SRC_GITDIR" -c 'safe.directory=*' -c core.hooksPath=/dev/null -c core.fsmonitor=)
+    head=$("${g[@]}" rev-parse --verify -q "$SRC_REV:$SRC_REL" 2>/dev/null) || head=""
     blob=$("${g[@]}" hash-object --no-filters -- "$ROOTDIR$p" 2>/dev/null) || blob=""
     if [ -n "$head" ] && [ "$head" = "$blob" ]; then PUBLIC[$p]=1; fi
   fi
@@ -418,7 +445,7 @@ same_as_head() { # path
 # file is unchanged from HEAD
 is_public() { # path inode offset len
   local p="$1" f="$ROOTDIR$1"
-  [[ "$p" == "$CLONE/"* ]] && [ -n "$2" ] || return 1
+  public_src "$p" && [ -n "$2" ] || return 1
   [ -f "$f" ] && [ ! -L "$f" ] && [ "${ITYPE[$2]:-}" = regular ] || return 1
   in_file "$3" "$2" "$4" || return 1
   same_as_head "$p"

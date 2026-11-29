@@ -9,13 +9,20 @@
 #             readsb + self-heal
 #   started   enable and start pilnk.service
 #
-# Env: PILNK_ROOT (test root, default ""), PILNK_DIR (default /home/pilnk/pilnk),
+# Env: PILNK_ROOT (test root, default ""), PILNK_DIR (default: pilnk-svc's app,
+#      /home/pilnk-svc/pilnk, where it exists; else /home/pilnk/pilnk),
 #      PILNK_NET_WAIT (seconds, default 90), PILNK_POLL_SLEEP (default 5).
+# PiLNK OS from Part B phase 2 (Task 13): the app is pilnk-svc's, root's
+# signed copy is already filled and switched, and the build card left it held
+# (/var/lib/pilnk/state/image-hold). The started stage lifts the hold and asks
+# root to sync, which arms self-heal and the dashboard watchdog.
 # Installed at /usr/local/sbin/pilnk-firstboot so the update stage's git reset
 # cannot rewrite the running script.
 
 R="${PILNK_ROOT:-}"
-PILNK_DIR="${PILNK_DIR:-/home/pilnk/pilnk}"
+if [ -z "${PILNK_DIR:-}" ]; then
+  if [ -d "$R/home/pilnk-svc/pilnk" ]; then PILNK_DIR="$R/home/pilnk-svc/pilnk"; else PILNK_DIR="$R/home/pilnk/pilnk"; fi
+fi
 # Where root's own PiLNK code comes from (hw-setup, self-heal). rootsync renders
 # this line to /var/lib/pilnk/current once the node has switched (Part B); keep
 # it exactly as it is, rootsync matches the whole line.
@@ -25,6 +32,13 @@ POLL="${PILNK_POLL_SLEEP:-5}"
 STATE="$R/var/lib/pilnk-firstboot"
 AIRSPY_CONF_URL="https://raw.githubusercontent.com/wiedehopf/airspy-conf/master/install.sh"
 LOG="$R/var/log/pilnk-firstboot.log"
+HOLD="$R/var/lib/pilnk/state/image-hold"
+# the app's owner (pilnk on older images, pilnk-svc from Task 13) and home
+APP_USER="$(stat -c %U "$PILNK_DIR" 2>/dev/null)"; [ -n "$APP_USER" ] || APP_USER=pilnk
+APP_HOME="$(dirname "$PILNK_DIR")"
+# Root's audio build state lives in root's state once root has its own copy.
+if [ -d "$R/var/lib/pilnk/current" ]; then AUDIO_STATE="$R/var/lib/pilnk/state/audio_build_state.json"
+else AUDIO_STATE="$PILNK_DIR/audio_build_state.json"; fi
 
 mkdir -p "$STATE" "$(dirname "$LOG")"
 exec >>"$LOG" 2>&1
@@ -126,7 +140,7 @@ stage_network() {
 stage_update() {
   local branch i
   # as the repo owner: root hits git's "dubious ownership" refusal
-  branch=$(runuser -u pilnk -- git -C "$PILNK_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)
+  branch=$(runuser -u "$APP_USER" -- git -C "$PILNK_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)
   if [ -z "$branch" ] && [ -e "$PILNK_DIR/.git" ]; then
     log "test build: update skipped (branch unknown)"
     return 0
@@ -136,7 +150,7 @@ stage_update() {
     return 0
   fi
   for i in 1 2 3; do
-    if runuser -u pilnk -- env HOME=/home/pilnk PILNK_UPDATE_NO_RESTART=1 bash "$PILNK_DIR/update.sh"; then
+    if runuser -u "$APP_USER" -- env HOME="$APP_HOME" PILNK_UPDATE_NO_RESTART=1 bash "$PILNK_DIR/update.sh"; then
       log "update: ok"; return 0
     fi
     log "update: attempt $i failed"; sleep "$POLL"
@@ -191,7 +205,7 @@ stage_receiver() {
   # by hw-setup for the VHF dongle) needs it, and reads \$HOME/pilnk.
   home=$(dirname "$PILNK_DIR")
   # shellcheck disable=SC2097,SC2098  # PILNK_DIR value is identical; the prefix exports it to the child
-  out=$(HOME="$home" PILNKRADIO_STATE_FILE="$PILNK_DIR/audio_build_state.json" PILNK_DIR="$PILNK_DIR" \
+  out=$(HOME="$home" PILNKRADIO_STATE_FILE="$AUDIO_STATE" PILNK_DIR="$PILNK_DIR" \
         PILNK_ROOT="$R" PILNK_HW_NONINTERACTIVE=1 bash "$ROOT_CODE/pilnk-hw-setup.sh" --apply); rc=$?
   printf '%s\n' "$out"
   case "$rc" in
@@ -223,6 +237,13 @@ stage_started() {
   systemctl enable pilnk || { log "start: enabling pilnk failed"; return 1; }
   systemctl --no-block start pilnk || { log "start: queueing pilnk start failed"; return 1; }
   log "start: pilnk enabled; start queued"
+  # PiLNK OS build card hold: lift it, then let root sync now (it arms
+  # self-heal and the watchdog; the 10-minute timer retries if this fails).
+  if [ -e "$HOLD" ]; then
+    rm -f "$HOLD" || { log "start: could not lift root's hold"; return 1; }
+    systemctl --no-block start pilnk-rootsync || log "start: root sync not queued; its timer runs it"
+    log "start: root's hold lifted; root sync queued"
+  fi
 }
 
 # A marker says "this stage's files are on the card". An empty marker file is

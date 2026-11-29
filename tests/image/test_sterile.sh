@@ -292,6 +292,68 @@ done
 got=$( source "$STER"; norm_root "$ZN/./" 2>/dev/null )
 ok "norm_root keeps a real fake root (trailing /. and / dropped)" "[ '$got' = '$ZN' ]"
 
+# ---- 2b. Part B phase 2 (Task 13): a pilnk-svc image -----------------------
+# The app is pilnk-svc's (/home/pilnk-svc/pilnk), the build card's own clone
+# stays at /home/pilnk/pilnk, and root's signed copy is filled, switched and
+# held. Every PiLNK clone is checked; config.json belongs to the app only.
+make_clean_svc() {
+  local R="$1" SV="$1/home/pilnk-svc/pilnk" BASE="$1/var/lib/pilnk"
+  make_clean "$R"
+  mkdir -p "$SV" "$BASE/state" "$BASE/signed/1.6.37-x" "$R/usr/local/sbin"
+  mv "$R/home/pilnk/pilnk/config.json" "$SV/config.json"
+  printf '1.6.37 %s\n' 0123456789abcdef0123456789abcdef01234567 > "$BASE/signed/1.6.37-x/.complete"
+  ln -s signed/1.6.37-x "$BASE/current"
+  printf '{"src": "signed", "switched": true}\n' > "$BASE/state/status.json"
+  : > "$BASE/state/image-hold"
+  printf '#!/bin/bash\nROOT_CODE="${PILNK_ROOT_CODE:-/var/lib/pilnk/current}"\n' > "$R/usr/local/sbin/pilnk-firstboot"
+}
+SVC0="$ROOT/svc0"; make_clean_svc "$SVC0"
+run_check "$SVC0"
+ok "sterile_no_build_leftovers: a clean pilnk-svc root passes (${OUT:+$OUT})" "[ '$N' = 0 ]"
+SVC_TRACES=$(cat <<'EOF2'
+root-not-held|rm -f "$R/var/lib/pilnk/state/image-hold"
+root-not-switched|printf '{"switched": false}\n' > "$R/var/lib/pilnk/state/status.json"
+root-not-switched|rm -f "$R/var/lib/pilnk/state/status.json"
+root-temp|mkdir -p "$R/var/lib/pilnk/state/release.Ab12Cd"
+root-temp|mkdir -p "$R/var/lib/pilnk/state/render.Ab12Cd"
+firstboot-root-code|printf '#!/bin/bash\nROOT_CODE="${PILNK_ROOT_CODE:-$PILNK_DIR}"\n' > "$R/usr/local/sbin/pilnk-firstboot"
+config-json|echo '{"pilnk_code": "x"}' > "$R/home/pilnk-svc/pilnk/config.json"
+secret-key|echo k > "$R/home/pilnk-svc/pilnk/.secret_key"
+secret-key|echo k > "$R/home/pilnk/pilnk/.secret_key"
+git-reflog|mkdir -p "$R/home/pilnk/pilnk/.git/logs"
+git-reflog|mkdir -p "$R/home/pilnk-svc/pilnk/.git/logs"
+update-log|echo x > "$R/home/pilnk-svc/pilnk/update.log"
+build-clone-config|echo '{}' > "$R/home/pilnk/pilnk/config.json"
+history|echo x > "$R/home/pilnk-svc/.bash_history"
+pilnkradio-enabled|ln -sfn /etc/systemd/system/pilnkradio.service "$R/etc/systemd/system/multi-user.target.wants/pilnkradio.service"
+root-build-leftovers|mkdir -p "$R/var/lib/pilnk/build/rtl-sdr-blog/.git/logs"; echo x > "$R/var/lib/pilnk/build/rtl-sdr-blog/.git/logs/HEAD"
+EOF2
+)
+i=0
+while IFS='|' read -r id snippet; do
+  i=$((i + 1)); T="$ROOT/svct$i"; make_clean_svc "$T"
+  ( R="$T"; eval "$snippet" )
+  run_check "$T"
+  ok "svc trace alone names $id (#$i)" "[ '$N' = 1 ] && grep -q '^FAIL $id: ' <<< \"\$OUT\""
+done <<< "$SVC_TRACES"
+# sterilise a dirty pilnk-svc root: every trace that sterilise owns is cleaned,
+# root's copy stays held and switched, the build clone gets no config.json
+SD="$ROOT/svcdirty"; make_clean_svc "$SD"
+mkdir -p "$SD/var/lib/pilnk/state/release.Zz9" "$SD/var/lib/pilnk/state/render.Yy8" "$SD/home/pilnk/pilnk/.git/logs"
+echo s > "$SD/var/lib/pilnk/state/release.Zz9/statement"; echo u > "$SD/var/lib/pilnk/state/render.Yy8/sudoers" "$SD/home/pilnk-svc/pilnk/.git/logs"
+echo k > "$SD/home/pilnk-svc/pilnk/.secret_key"; echo k > "$SD/home/pilnk/pilnk/.secret_key"
+echo x > "$SD/home/pilnk-svc/pilnk/update.log"; echo '{"pilnk_code": "x"}' > "$SD/home/pilnk-svc/pilnk/config.json"
+echo '{}' > "$SD/home/pilnk/pilnk/config.json"
+ln -sfn /etc/systemd/system/pilnkradio.service "$SD/etc/systemd/system/multi-user.target.wants/pilnkradio.service"
+mkdir -p "$SD/var/lib/pilnk/build/pilnkradio" "$SD/var/lib/pilnk/build/rtl-sdr-blog/.git/logs"; echo x > "$SD/var/lib/pilnk/build/rtl-sdr-blog/.git/logs/HEAD"
+OUTSD=$(PILNK_ROOT="$SD" PILNK_BOOT="$SD/boot/firmware" bash "$STER" --no-poweroff --no-zero 2>&1); RCSD=$?
+run_check "$SD"
+ok "svc sterilise: exit 0 and the check passes (${OUT:+$OUT})" "[ '$RCSD' = 0 ] && [ '$N' = 0 ]"
+ok "svc sterilise: app config.json is the template" "cmp -s '$SD/home/pilnk-svc/pilnk/config.json' '$TEMPLATE'"
+ok "svc sterilise: build clone has no config.json" "[ ! -e '$SD/home/pilnk/pilnk/config.json' ]"
+ok "svc sterilise: pilnkradio not enabled, root's build area emptied" "[ ! -L '$SD/etc/systemd/system/multi-user.target.wants/pilnkradio.service' ] && [ -d '$SD/var/lib/pilnk/build' ] && [ -z \"\$(ls -A '$SD/var/lib/pilnk/build')\" ]"
+ok "svc sterilise: root's copy still held and switched" "[ -f '$SD/var/lib/pilnk/state/image-hold' ] && grep -q '\"switched\": true' '$SD/var/lib/pilnk/state/status.json' && [ -f '$SD/var/lib/pilnk/current/.complete' ]"
+
 # ---- 3. re-add each trace alone -------------------------------------------
 
 CLEANS="$DIRTY"      # the sterilised root from section 2
@@ -515,6 +577,31 @@ if command -v mkfs.ext4 >/dev/null && command -v debugfs >/dev/null; then
   OUTS3=$(bash "$VER" --root "$T2" --boot "$T2/boot/firmware" --raw "$IMG3" --ext4 --denylist "$DENY" 2>&1); RCS3=$?
   ok "map: an image whose only denylist hits are public PiLNK files is clean" \
      "[ '$RCS3' = 0 ] && grep -q '^SKIP deny#1 in /home/pilnk/pilnk/public.txt' <<< \"\$OUTS3\" && grep -q '^CLEAN' <<< \"\$OUTS3\""
+
+  # Task 13: a pilnk-svc image. Its app clone and root's signed copy hold public
+  # PiLNK code too; a file there unchanged from the signed commit is SKIP, one
+  # that differs (or names a commit root's repo does not have) is a HIT.
+  T5="$ROOT/ext4tree5"; make_clean "$T5"
+  SV5="$T5/home/pilnk-svc/pilnk"; mkdir -p "$SV5"
+  ( cd "$SV5" && git init -q . && git config user.email t@t && git config user.name t \
+    && printf 'by %s\n' "$WORD" > public.txt && git add public.txt && git commit -qm init \
+    && rm -rf .git/logs && git config --remove-section user ) >/dev/null 2>&1
+  W5="$ROOT/w5"; mkdir -p "$W5"
+  ( cd "$W5" && git init -q . && git config user.email t@t && git config user.name t \
+    && printf 'root %s\n' "$WORD" > pub2.txt && echo clean > mod.txt && git add pub2.txt mod.txt && git commit -qm rel ) >/dev/null 2>&1
+  C5=$(git -C "$W5" rev-parse HEAD)
+  git init -q --bare "$T5/var/lib/pilnk/repo" && git -C "$W5" push -q "$T5/var/lib/pilnk/repo" HEAD:refs/heads/main >/dev/null 2>&1
+  S5="$T5/var/lib/pilnk/signed/1.0-x"; mkdir -p "$S5"
+  cp "$W5/pub2.txt" "$S5/pub2.txt"; printf 'now %s\n' "$WORD" > "$S5/mod.txt"; printf '1.0 %s\n' "$C5" > "$S5/.complete"
+  S6="$T5/var/lib/pilnk/signed/1.1-y"; mkdir -p "$S6"
+  cp "$W5/pub2.txt" "$S6/pub2.txt"; printf '1.1 %s\n' 0000000000000000000000000000000000000000 > "$S6/.complete"
+  IMG5="$ROOT/map5.img"; truncate -s 64M "$IMG5"; mkfs.ext4 -q -F -d "$T5" "$IMG5" >/dev/null 2>&1
+  OUT5=$(bash "$VER" --root "$T5" --boot "$T5/boot/firmware" --raw "$IMG5" --ext4 --denylist "$DENY" 2>&1); RC5=$?
+  ok "img_verify: public file in the pilnk-svc app clone -> SKIP" "grep -qx 'SKIP deny#1 in /home/pilnk-svc/pilnk/public.txt (public PiLNK file)' <<< \"\$OUT5\""
+  ok "img_verify: root's signed copy, unchanged from its commit -> SKIP" "grep -qx 'SKIP deny#1 in /var/lib/pilnk/signed/1.0-x/pub2.txt (public PiLNK file)' <<< \"\$OUT5\""
+  ok "img_verify: root's signed copy, changed since its commit -> HIT" "grep -qx 'HIT deny#1 at /var/lib/pilnk/signed/1.0-x/mod.txt' <<< \"\$OUT5\" && [ '$RC5' = 1 ]"
+  ok "img_verify: a signed copy naming a commit root's repo lacks -> HIT" "grep -qx 'HIT deny#1 at /var/lib/pilnk/signed/1.1-y/pub2.txt' <<< \"\$OUT5\""
+  ok "img_verify: output never contains a denylist word" "! grep -qiE '$WORD|second-name' <<< \"\$OUT5\""
 
   # N6: a hit in a saved-network file names its directory, never the file
   T4="$ROOT/ext4tree4"; make_clean "$T4"; mkdir -p "$T4/etc/wpa_supplicant"

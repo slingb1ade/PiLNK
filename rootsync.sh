@@ -170,6 +170,11 @@ switched() {
 }
 
 # What `current` holds: "VERSION COMMIT" from its .complete marker, or nothing.
+# PiLNK OS build card (image/pilnk-image-build.sh): while state/image-hold
+# exists, root's files are rendered and rootsync's own timer is enabled, but
+# nothing is started and nothing that pulls pilnk in is enabled (the dashboard
+# watchdog Wants=pilnk.service). First boot removes the hold, then syncs.
+held() { [ -f "$BASE/state/image-hold" ] && [ ! -L "$BASE/state/image-hold" ]; }
 current_id() {
     local c="$BASE/current/.complete"
     [ -f "$c" ] && head -n 1 "$c" 2>/dev/null
@@ -379,6 +384,12 @@ reconcile() {
     fi
     [ "$units" = 1 ] && systemctl daemon-reload
     [ "$udev" = 1 ] && udevadm control --reload-rules
+    if held; then
+        systemctl is-enabled --quiet pilnk-rootsync.timer || systemctl enable pilnk-rootsync.timer
+        [ "$mode" = switch ] && SWITCHED_NOW=1
+        rm -rf "$RENDER_TMP"; RENDER_TMP=""
+        return 0
+    fi
     systemctl is-active --quiet pilnk-rootsync.timer || systemctl enable --now pilnk-rootsync.timer
     if [ "$mode" = switch ]; then
         # Self-heal and the watchdog keep running, now from current (bootstrap-
@@ -431,6 +442,10 @@ install_self() {
     # Last: the bootstrap blocks treat an executable rootsync as "installed".
     install_if_changed "$HERE/rootsync.sh" "$LIB/rootsync" 0755 || true
     [ -x "$LIB/rootsync" ] || exit 3
+    if held; then
+        echo "rootsync: installed (image build card: nothing started)"
+        return 0
+    fi
     [ "$changed" = 1 ] && systemctl --no-block start pilnk-rootsync
     # Enabling a timer only arms it for the next boot: start it now as well, or a
     # first sync that fails is not retried until the node reboots (27 Nov hub trial).

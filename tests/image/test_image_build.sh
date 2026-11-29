@@ -15,10 +15,45 @@ export PILNK_OS_RELEASE="$ROOT/os-release"
 CLONE="$HOME/pilnk"
 mkdir -p "$CLONE" "$PILNK_ROOT"
 cp -r "$REPO/image" "$CLONE/image"
+# Task 13: install.sh makes the pilnk-svc app and root's signed copy. The stub
+# does what the real one leaves behind: the app clone, current/ (with
+# .complete = "VERSION COMMIT"), status.json and an installed rootsync that,
+# like the real reconcile, renders the first-boot ROOT_CODE line under the hold.
 cat > "$CLONE/install.sh" <<'EOS'
 #!/bin/bash
-echo "install.sh PILNK_IMAGE=${PILNK_IMAGE:-unset}" >> "$CALLS"
+held=; [ -f "$PILNK_ROOT/var/lib/pilnk/state/image-hold" ] && held=" held"
+echo "install.sh PILNK_IMAGE=${PILNK_IMAGE:-unset}$held" >> "$CALLS"
+echo "install.sh ref=${PILNK_IMAGE_REF:-unset}" >> "$CALLS"
+[ -n "${STUB_FAIL:-}" ] && exit 3
+R="$PILNK_ROOT"; APP="$R/home/pilnk-svc/pilnk"; B="$R/var/lib/pilnk"
+rm -rf "$APP"; git clone -q "$HOME/pilnk" "$APP"
+[ -n "${STUB_APP_AHEAD:-}" ] && { echo x > "$APP/extra"; git -C "$APP" add extra; git -C "$APP" -c user.name=t -c user.email=t@t commit -qm ahead; }
+C=$(git -C "$HOME/pilnk" rev-parse "${STUB_SIGNED_REF:-HEAD}")
+rm -rf "$B/signed"; mkdir -p "$B/state" "$B/signed/x"
+git -C "$HOME/pilnk" archive "$C" image | tar xf - -C "$B/signed/x"
+echo "# from root's signed copy" >> "$B/signed/x/image/wifi-setup/dnsmasq-captive.conf"
+ln -sfn signed/x "$B/current"
+[ -n "${STUB_INCOMPLETE:-}" ] || printf '9.9.9 %s\n' "$C" > "$B/signed/x/.complete"
+if [ -n "${STUB_NOT_SWITCHED:-}" ]; then sw=false; else sw=true; fi
+printf '{"src": "signed", "switched": %s}\n' "$sw" > "$B/state/status.json"
+mkdir -p "$R/usr/local/lib/pilnk"
+cat > "$R/usr/local/lib/pilnk/rootsync" <<'RS'
+#!/bin/bash
+held=; [ -f "$PILNK_ROOT/var/lib/pilnk/state/image-hold" ] && held=" held"
+echo "rootsync$held" >> "$CALLS"
+[ -n "${STUB_MOVE:-}" ] && printf '9.9.10 %s\n' 1111111111111111111111111111111111111111 > "$PILNK_ROOT/var/lib/pilnk/current/.complete"
+F="$PILNK_ROOT/usr/local/sbin/pilnk-firstboot"
+if [ -z "${STUB_NO_RENDER:-}" ] && [ -f "$F" ]; then
+  sed -i 's|^ROOT_CODE="${PILNK_ROOT_CODE:-$PILNK_DIR}"$|ROOT_CODE="${PILNK_ROOT_CODE:-/var/lib/pilnk/current}"|' "$F"
+fi
+RS
+chmod +x "$R/usr/local/lib/pilnk/rootsync"
+cp "$R/usr/local/lib/pilnk/rootsync" "$B/signed/x/rootsync.sh"
+[ -n "${STUB_LIB_DIFF:-}" ] && echo "# unsigned" >> "$R/usr/local/lib/pilnk/rootsync"
+echo "# rootsync from main HEAD" > "$R/usr/local/lib/pilnk/rootsync.prev"
 EOS
+( cd "$CLONE" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm one \
+  && echo two > two && git add two && git -c user.name=t -c user.email=t@t commit -qm two )
 
 good_machine() {
   printf 'VERSION_CODENAME=trixie\nID=debian\n' > "$PILNK_OS_RELEASE"
@@ -26,7 +61,8 @@ good_machine() {
   fakebin dpkg 'echo arm64'
   fakebin growpart 'true'
   fakebin dpkg-query 'case "$*" in *dnsmasq-base*) printf "install ok installed";; *) exit 1;; esac'
-  fakebin sudo 'exec "$@"'
+  fakebin sudo 'case "$1" in -u) shift 2; [ "$1" = -H ] && shift;; esac; exec "$@"'
+  fakebin stat 'case "$*" in *%U*) echo "${STUB_OWNER:-pilnk-svc}";; *) exec /usr/bin/stat "$@";; esac'
   : > "$ROOT/.rtl_out"; : > "$ROOT/.lsusb"
 }
 
@@ -70,16 +106,21 @@ run; refused "dnsmasq-base removed (config files only)" "dnsmasq-base is missing
 good_machine
 run
 ok "happy: exit 0" "[ '$RC' = 0 ]"
-ok "happy: install.sh called once with PILNK_IMAGE=1" "[ \"\$(grep -c '^install.sh' '$CALLS')\" = 1 ] && grep -qx 'install.sh PILNK_IMAGE=1' '$CALLS'"
+ok "happy: install.sh called once with PILNK_IMAGE=1" "[ \"\$(grep -c '^install.sh PILNK_IMAGE' '$CALLS')\" = 1 ] && grep -qx 'install.sh PILNK_IMAGE=1 held' '$CALLS'"
+CUR="$PILNK_ROOT/var/lib/pilnk/current"
 F="$PILNK_ROOT/usr/local/sbin/pilnk-firstboot"
-ok "firstboot script installed" "cmp -s '$F' '$REPO/image/firstboot/pilnk-firstboot.sh'"
-ok "firstboot script mode 755" "[ \"\$(stat -c %a '$F')\" = 755 ]"
+ok "fb_runs_from_current: installed first boot runs root's code from current" "grep -qxF 'ROOT_CODE=\"\${PILNK_ROOT_CODE:-/var/lib/pilnk/current}\"' '$F' && ! grep -qxF 'ROOT_CODE=\"\${PILNK_ROOT_CODE:-\$PILNK_DIR}\"' '$F'"
+ok "firstboot script mode 755" "[ \"\$(/usr/bin/stat -c %a '$F')\" = 755 ]"
 L="$PILNK_ROOT/usr/local/lib/pilnk"
-ok "wifi setup py installed" "cmp -s '$L/pilnk_wifi_setup.py' '$REPO/image/wifi-setup/pilnk_wifi_setup.py'"
-ok "dnsmasq drop-in installed" "cmp -s '$L/dnsmasq-captive.conf' '$REPO/image/wifi-setup/dnsmasq-captive.conf'"
+ok "wifi setup py from root's signed copy" "cmp -s '$L/pilnk_wifi_setup.py' '$CUR/image/wifi-setup/pilnk_wifi_setup.py'"
+ok "dnsmasq drop-in from root's signed copy (not the build clone)" "cmp -s '$L/dnsmasq-captive.conf' '$CUR/image/wifi-setup/dnsmasq-captive.conf' && ! cmp -s '$L/dnsmasq-captive.conf' '$CLONE/image/wifi-setup/dnsmasq-captive.conf'"
 U="$PILNK_ROOT/etc/systemd/system"
-ok "firstboot unit installed" "cmp -s '$U/pilnk-firstboot.service' '$REPO/image/firstboot/pilnk-firstboot.service'"
-ok "wifi-setup unit installed" "cmp -s '$U/pilnk-wifi-setup.service' '$REPO/image/wifi-setup/pilnk-wifi-setup.service'"
+ok "firstboot unit installed" "cmp -s '$U/pilnk-firstboot.service' '$CUR/image/firstboot/pilnk-firstboot.service'"
+ok "wifi-setup unit installed" "cmp -s '$U/pilnk-wifi-setup.service' '$CUR/image/wifi-setup/pilnk-wifi-setup.service'"
+ok "img_hold: set before install.sh, kept after the build" "grep -qx 'install.sh PILNK_IMAGE=1 held' '$CALLS' && [ -f '$PILNK_ROOT/var/lib/pilnk/state/image-hold' ]"
+ok "img_root_copy_prefilled: root re-syncs after the first-boot files land" "grep -qx 'rootsync held' '$CALLS'"
+ok "img_root_copy_prefilled: app clone at the signed commit" "[ \"\$(git -C '$PILNK_ROOT/home/pilnk-svc/pilnk' rev-parse HEAD)\" = \"\$(git -C '$CLONE' rev-parse HEAD)\" ]"
+ok "img_switched_from_birth: says which release" "grep -q 'signed release 9.9.9' <<<\"\$OUT\""
 ok "daemon-reload called" "grep -q '^systemctl daemon-reload' '$CALLS'"
 ok "systemctl enable never called" "! grep -q '^systemctl.* enable' '$CALLS'"
 ok "no unit enable symlinks" "[ -z \"\$(find '$U' -type l)\" ]"
@@ -93,8 +134,31 @@ ok "re-run exit 0" "[ '$RC' = 0 ]"
 
 # install.sh failure stops the build before installing the units
 rm -rf "$PILNK_ROOT"; mkdir -p "$PILNK_ROOT"
-printf '#!/bin/bash\necho "install.sh PILNK_IMAGE=$PILNK_IMAGE" >> "$CALLS"\nexit 3\n' > "$CLONE/install.sh"
-run
+STUB_FAIL=1 run
 ok "install.sh failure: exit non-zero" "[ '$RC' != 0 ]"
-ok "install.sh failure: units not installed" "[ -z \"\$(find '$PILNK_ROOT' -type f)\" ]"
+ok "install.sh failure: units not installed" "[ -z \"\$(find '$PILNK_ROOT' -type f ! -path '*/var/lib/pilnk/*')\" ]"
 ok "install.sh failure: no next step" "! grep -q 'pilnk-sterilise.sh' <<<\"\$OUT\""
+
+# ---- Task 13: only a signed, switched, matching root copy makes an image ----
+built_refused() { # name message-regex
+  ok "$1: exit 1" "[ '$RC' = 1 ]"
+  ok "$1: says why" "grep -qiE '$2' <<<\"\$OUT\""
+  ok "$1: no next step" "! grep -q 'pilnk-sterilise.sh' <<<\"\$OUT\""
+}
+fresh() { rm -rf "$PILNK_ROOT"; mkdir -p "$PILNK_ROOT"; good_machine; }
+fresh; STUB_NOT_SWITCHED=1 run;            built_refused "not switched" "not switched"
+fresh; STUB_INCOMPLETE=1 run;              built_refused "no complete signed copy" "signed copy"
+fresh; STUB_SIGNED_REF=HEAD~1 run;         built_refused "build clone is not the signed release" "signed release"
+fresh; STUB_NO_RENDER=1 run;               built_refused "first boot not on root's copy" "first boot"
+fresh; STUB_OWNER=pilnk run;               built_refused "app not owned by pilnk-svc" "pilnk-svc"
+fresh; STUB_APP_AHEAD=1 run
+ok "app clone ahead of the release: reset to the signed commit" "[ '$RC' = 0 ] && [ \"\$(git -C '$PILNK_ROOT/home/pilnk-svc/pilnk' rev-parse HEAD)\" = \"\$(git -C '$CLONE' rev-parse HEAD)\" ]"
+
+# ---- review I1/I2: nothing unsigned stays root's, and a dirty build clone is refused
+fresh; echo edit >> "$CLONE/two"; run; refused "dirty build clone" "uncommitted"
+git -C "$CLONE" checkout -q -- two
+fresh; run
+ok "img_ref: install.sh is told the build clone's commit" "grep -qx \"install.sh ref=\$(git -C '$CLONE' rev-parse HEAD)\" '$CALLS'"
+ok "img_prev: rootsync's fallback is the signed copy's rootsync" "cmp -s '$PILNK_ROOT/usr/local/lib/pilnk/rootsync.prev' '$PILNK_ROOT/var/lib/pilnk/current/rootsync.sh'"
+fresh; STUB_LIB_DIFF=1 run; built_refused "installed rootsync is not the signed one" "rootsync"
+fresh; STUB_MOVE=1 run; built_refused "a newer release landed during the build (re-graded M2)" "changed during the build"

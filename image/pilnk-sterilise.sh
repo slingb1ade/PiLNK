@@ -388,7 +388,7 @@ if ! R="$(norm_root "${PILNK_ROOT:-}")"; then
 fi
 if [ -n "$R" ]; then B="${PILNK_BOOT:-$R/boot/firmware}"; else B="${PILNK_BOOT:-/boot/firmware}"; fi
 B="${B%/}"
-D="${PILNK_DIR:-$R/home/pilnk/pilnk}"
+D=$(sterile_app_dir "$R")   # pilnk-svc's app on Part B phase 2 images
 REAL=0; [ -z "$R" ] && REAL=1
 ERRORS=0
 FAKE_NOPOWER=0
@@ -460,27 +460,46 @@ wipe_counted "/tmp" "$R/tmp"
 wipe_counted "/var/tmp" "$R/var/tmp"
 
 # -- PiLNK ---------------------------------------------------------------
-# (the ceiling stops git from using a parent repo if $D/.git is broken)
-if [ -e "$D/.git" ] && command -v git >/dev/null 2>&1; then
-  GIT_CEILING_DIRECTORIES="$(dirname "$D")" git -c "safe.directory=$D" -C "$D" clean -ffdXq >/dev/null 2>&1 \
-    && say "removed: git-ignored runtime files (git clean -ffdX)"
-  # reflogs name who did what to the clone, and when
-  GIT_CEILING_DIRECTORIES="$(dirname "$D")" git -c "safe.directory=$D" -C "$D" reflog expire --expire=now --all >/dev/null 2>&1 || true
-fi
-remove_paths "git reflogs (.git/logs)" "$D/.git/logs"
-# a git identity (user.name / user.email) set while building the clone; "no such
-# section" is the normal case and is ignored. Values are never printed.
-if [ -f "$D/.git/config" ] && command -v git >/dev/null 2>&1 \
-   && grep -qiE '^[[:space:]]*\[user([[:space:]]|\])' "$D/.git/config" 2>/dev/null; then
-  git config --file "$D/.git/config" --remove-section user >/dev/null 2>&1 || true
-  say "removed: git identity from the clone's .git/config"
-fi
-remove_paths "PiLNK secrets and runtime state" \
-  "$D/.secret_key" "$D/update.log" "$D/ota_state.json" "$D/.no_receiver" "$D/config.json.installer"
-remove_matching "history day store" "$D" -maxdepth 1 -name 'history_day.json*'
-wipe_counted "flight capsules" "$D/capsules"
-wipe_counted "history folder" "$D/history"
+# Every PiLNK clone: the app folder and, on a pilnk-svc image, the build
+# card's own clone in /home/pilnk/pilnk (it gets no config.json).
+while IFS= read -r C; do
+  # (the ceiling stops git from using a parent repo if $C/.git is broken)
+  if [ -e "$C/.git" ] && command -v git >/dev/null 2>&1; then
+    GIT_CEILING_DIRECTORIES="$(dirname "$C")" git -c "safe.directory=$C" -C "$C" clean -ffdXq >/dev/null 2>&1 \
+      && say "removed: git-ignored runtime files in ${C#"$R"} (git clean -ffdX)"
+    # reflogs name who did what to the clone, and when
+    GIT_CEILING_DIRECTORIES="$(dirname "$C")" git -c "safe.directory=$C" -C "$C" reflog expire --expire=now --all >/dev/null 2>&1 || true
+  fi
+  remove_paths "git reflogs (.git/logs)" "$C/.git/logs"
+  # a git identity (user.name / user.email) set while building the clone; "no such
+  # section" is the normal case and is ignored. Values are never printed.
+  if [ -f "$C/.git/config" ] && command -v git >/dev/null 2>&1 \
+     && grep -qiE '^[[:space:]]*\[user([[:space:]]|\])' "$C/.git/config" 2>/dev/null; then
+    git config --file "$C/.git/config" --remove-section user >/dev/null 2>&1 || true
+    say "removed: git identity from ${C#"$R"}/.git/config"
+  fi
+  remove_paths "PiLNK secrets and runtime state" \
+    "$C/.secret_key" "$C/update.log" "$C/ota_state.json" "$C/.no_receiver" "$C/config.json.installer"
+  [ "$C" != "$D" ] && remove_paths "the build clone's config.json" "$C/config.json"
+  remove_matching "history day store" "$C" -maxdepth 1 -name 'history_day.json*'
+  wipe_counted "flight capsules" "$C/capsules"
+  wipe_counted "history folder" "$C/history"
+done < <(sterile_clones "$R")
 wipe_counted "transcripts" "$R/home/pilnk/atc-stt"
+# root's build area is rebuilt on demand (the engine binary is installed);
+# its sources and the rtl-sdr-blog clone's reflog name the build card
+if [ -d "$R/var/lib/pilnk/build" ] && [ ! -L "$R/var/lib/pilnk/build" ]; then
+  while IFS= read -r -d '' f; do
+    rm -rf --one-file-system -- "$f" 2>/dev/null && say "removed: root build area ${f#"$R"}"
+  done < <(find "$R/var/lib/pilnk/build" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+fi
+# root's signed copy keeps its signed tree, trust, status and the first-boot
+# hold; only a sync's scratch (release.*, render.*) goes
+if [ -d "$R/var/lib/pilnk/state" ]; then
+  while IFS= read -r -d '' f; do
+    rm -rf --one-file-system -- "$f" 2>/dev/null && say "removed: root sync scratch ${f#"$R"}"
+  done < <(find "$R/var/lib/pilnk/state" -mindepth 1 -maxdepth 1 \( -name 'release.*' -o -name 'render.*' \) -print0 2>/dev/null)
+fi
 mkdir -p "$D"
 cp "$STERILE_TEMPLATE" "$D/config.json" && chmod 644 "$D/config.json"
 if [ "$(id -u)" = 0 ] && [ -d "$D" ]; then
@@ -502,7 +521,7 @@ remove_paths "first-boot markers and log" "$R/var/lib/pilnk-firstboot" "$R/var/l
 # -- Arm first boot ------------------------------------------------------
 # readsb ships disabled: an unpinned readsb would grab a dongle at first boot.
 unit_enable pilnk-firstboot.service pilnk-wifi-setup.service
-unit_disable pilnk.service readsb.service
+unit_disable pilnk.service readsb.service pilnkradio.service
 say "armed: first boot (pilnk-firstboot + pilnk-wifi-setup enabled; pilnk + readsb disabled)"
 
 # -- Logs last, so nothing above leaves new ones behind -------------------

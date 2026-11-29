@@ -37,7 +37,8 @@ setup() {
   # as that user (runuser) or told safe.directory
   fakebin git 'if [ -e "$ROOT/.branch" ] && { [ -n "$VIA_RUNUSER" ] || printf "%s " "$@" | grep -q "safe.directory"; }; then cat "$ROOT/.branch"; else exit 128; fi'
   fakebin sleep 'true'
-  fakescript "$PD/update.sh" 'echo "update-flag=$PILNK_UPDATE_NO_RESTART" >> "$CALLS"; exit $(cat "$ROOT/.upd_rc" 2>/dev/null || echo 0)'
+  fakebin stat 'case "$*" in *%U*) echo "${FB_OWNER:-pilnk}";; *) exec /usr/bin/stat "$@";; esac'
+  fakescript "$PD/update.sh" 'echo "update-flag=$PILNK_UPDATE_NO_RESTART" >> "$CALLS"; echo "update-home=$HOME" >> "$CALLS"; exit $(cat "$ROOT/.upd_rc" 2>/dev/null || echo 0)'
   fakescript "$PD/pilnk-hw-setup.sh" 'echo "hw-env root=$PILNK_ROOT ni=$PILNK_HW_NONINTERACTIVE" >> "$CALLS"; exit $(cat "$ROOT/.hw_rc" 2>/dev/null || echo 0)'
   fakescript "$PD/bootstrap-selfheal.sh" 'echo "selfheal-env noblock=$PILNK_SELFHEAL_NO_BLOCK log=$PILNK_SELFHEAL_LOG" >> "$CALLS"'
 }
@@ -368,3 +369,32 @@ setup; echo 2 > "$ROOT/.hw_rc"
 fakebin sync 'echo "markers=$(cd "$ROOT/var/lib/pilnk-firstboot" 2>/dev/null && ls | grep -vx grown | sort | paste -sd, -)" >> "$CALLS"'
 run
 ok "sync: a failed stage gets no marker (receiver missing, retried next boot)" '[ ! -e "$S/receiver" ] && [ -e "$S/started" ]'
+
+# --- Part B phase 2 (Task 13): a pilnk-svc image -------------------------------
+# The app belongs to pilnk-svc; first boot updates it as its owner, runs root's
+# code from root's signed copy, and lifts the build card's hold once PiLNK is
+# queued, then asks root to sync so self-heal and the watchdog are armed.
+svc_setup() {
+  setup
+  PD="$ROOT/home/pilnk-svc/pilnk"; mkdir -p "$PD"
+  fakescript "$PD/update.sh" 'echo "update-flag=$PILNK_UPDATE_NO_RESTART" >> "$CALLS"; echo "update-home=$HOME" >> "$CALLS"'
+  CUR="$ROOT/var/lib/pilnk/current"; mkdir -p "$CUR" "$ROOT/var/lib/pilnk/state"
+  fakescript "$CUR/pilnk-hw-setup.sh" 'echo "cur-hw state=$PILNKRADIO_STATE_FILE home=$HOME" >> "$CALLS"'
+  fakescript "$CUR/bootstrap-selfheal.sh" 'echo "cur-selfheal" >> "$CALLS"'
+  : > "$ROOT/var/lib/pilnk/state/image-hold"
+}
+svc_setup; FB_OWNER=pilnk-svc run PILNK_ROOT_CODE="$CUR"
+ok "fb_svc: update runs as the app's owner" 'called "runuser -u pilnk-svc --" && ! called "runuser -u pilnk --"'
+ok "fb_svc: update HOME is the owner's home" 'called "update-home=$ROOT/home/pilnk-svc"'
+ok "fb_runs_from_current: hw-setup and self-heal from root's copy" 'called "cur-hw" && called "cur-selfheal" && ! [ -e "$ROOT/home/pilnk-svc/pilnk/pilnk-hw-setup.sh" ]'
+ok "fb_runs_from_current: audio state goes to root's state, not the app folder" 'called "cur-hw state=$ROOT/var/lib/pilnk/state/audio_build_state.json home=$ROOT/home/pilnk-svc"'
+ok "fb_hold_lifted: hold gone after the run" '[ ! -e "$ROOT/var/lib/pilnk/state/image-hold" ]'
+ok "fb_hold_lifted: root syncs after pilnk is queued" 'before "systemctl --no-block start pilnk" "systemctl --no-block start pilnk-rootsync"'
+ok "fb_svc: all five markers" '[ "$(markers)" = "identity,network,receiver,started,update" ]'
+# default app folder: pilnk-svc's when it exists (PILNK_DIR not set)
+svc_setup; : > "$CALLS"
+env PILNK_ROOT="$ROOT" PILNK_ROOT_CODE="$CUR" FB_OWNER=pilnk-svc PILNK_NET_WAIT=1 PILNK_POLL_SLEEP=0 bash "$FB"
+ok "fb_svc: default app folder is pilnk-svc's" 'called "update-home=$ROOT/home/pilnk-svc"'
+# an older image (no hold): nothing new happens
+setup; run
+ok "fb_no_hold: no extra root sync" '! called "pilnk-rootsync"'

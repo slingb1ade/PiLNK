@@ -54,6 +54,19 @@ ok rc_no_user_paths_in_root_units '! sed -E "s#PILNK_APP_DIR=[^ ]*##g; s#PILNK_A
 : > "$CALLS"; RS
 ok rc_daemon_reload_only_on_change '[ "$RC" = 0 ] && ! grep -q "daemon-reload" "$CALLS" && ! grep -q "udevadm control" "$CALLS" && ! grep -q "try-restart" "$CALLS"'
 
+# --- PiLNK OS build card (Task 13): state/image-hold = render and enable root's
+# own timer, but start nothing and enable none of the units that pull pilnk in
+# (the watchdog Wants=pilnk.service). First boot removes the hold.
+setup; fakes; mksvc auto; old_units; add_rootside switch; mkdir -p "$RSB/state"; : > "$RSB/state/image-hold"
+mkdir -p "$P/usr/local/sbin"; printf '#!/bin/bash\n' > "$P/usr/local/sbin/pilnk-firstboot"
+fakebin systemctl 'case "$1" in is-active) grep -qx "${@: -1}" "$ROOT/.active" 2>/dev/null;; is-enabled) exit 1;; esac'
+rel 1.0.1; RS
+ok rc_hold_renders_from_current '[ "$RC" = 0 ] && runs_current pilnk-sdr-recover.service && runs_current pilnk-dashboard-watchdog.service && runs_current pilnk-audio-build.service && st_field switched = True && grep -qxF "ROOT_CODE=\"\${PILNK_ROOT_CODE:-/var/lib/pilnk/current}\"" "$P/usr/local/sbin/pilnk-firstboot"'
+ok rc_hold_starts_nothing '! grep -Eq "systemctl .*(--now|start|restart)" "$CALLS"'
+ok rc_hold_enables_only_rootsync_timer 'grep -qx "systemctl enable pilnk-rootsync.timer" "$CALLS" && ! grep -Eq "systemctl enable (pilnk-sdr-recover|pilnk-dashboard-watchdog)" "$CALLS"'
+rm -f "$RSB/state/image-hold"; : > "$CALLS"; RS
+ok rc_hold_gone_arms_the_rest '[ "$RC" = 0 ] && grep -q "systemctl enable pilnk-dashboard-watchdog.service" "$CALLS" && grep -q "systemctl --no-block start pilnk-dashboard-watchdog.service" "$CALLS" && grep -q "systemctl --no-block start pilnk-sdr-recover.timer" "$CALLS"'
+
 # --- switch needs a good copy: a release missing a template renders nothing
 setup; fakes; mksvc auto; old_units; add_rootside switch
 ( cd "$ROOT/up" && G rm -q rootside/pilnk-audio-build.service && G commit -qm "no audio template" )

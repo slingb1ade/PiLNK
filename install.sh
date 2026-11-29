@@ -277,25 +277,79 @@ if { [ "$DECODER_MODE" = "airspy" ] || [ "$DECODER_MODE" = "rtlsdr" ]; } && [ "$
   fi
 fi
 
+# ── Who runs PiLNK (Part B phase 2) ───────────────────────
+# A NEW install runs PiLNK as its own system account, pilnk-svc, with no
+# general sudo: only the fixed list in rootside/sudoers.template, which root's
+# signed copy renders. Root's jobs run only from that signed copy, so nothing
+# the PiLNK account can write ever runs as root. The owner's own login keeps its
+# sudo. An EXISTING node (a pilnk.service that runs as someone else, or an old
+# ~/pilnk clone) is left exactly as it was (AJ, 27 Nov). The image build keeps
+# a pilnk-svc app too, with root's copy filled and held (plan Task 13).
+SERVICE_FILE="${PILNK_SERVICE_FILE:-/etc/systemd/system/pilnk.service}"
+SVC_HOME="${PILNK_SVC_HOME:-/home/pilnk-svc}"
+ROOT_BASE="${PILNK_ROOT_BASE:-/var/lib/pilnk}"
+EXISTING_USER=""
+[ -f "$SERVICE_FILE" ] && EXISTING_USER="$(awk -F= '/^User=/{print $2; exit}' "$SERVICE_FILE" 2>/dev/null)"
+# The PiLNK OS build card (PILNK_IMAGE=1) is always a new install: the build
+# clone in ~/pilnk is the image build's own tool, not an app to keep (Task 13).
+SVC_MODE=1
+if [ "${PILNK_IMAGE:-}" = 1 ]; then SVC_MODE=1
+elif [ -f "$SERVICE_FILE" ] && [ "$EXISTING_USER" != pilnk-svc ]; then SVC_MODE=0
+elif [ ! -f "$SERVICE_FILE" ] && [ -d "$HOME/pilnk/.git" ]; then SVC_MODE=0
+fi
+if [ "$SVC_MODE" = 1 ]; then
+  SVC_USER=pilnk-svc
+  PILNK_DIR="$SVC_HOME/pilnk"
+else
+  SVC_USER="$USER"
+  PILNK_DIR="$HOME/pilnk"
+fi
+# as_svc CMD...: run CMD as the account PiLNK runs as. Its home is private, so
+# the operator never reads or writes PILNK_DIR directly on a new install.
+as_svc() { if [ "$SVC_MODE" = 1 ]; then sudo -u "$SVC_USER" -H "$@"; else "$@"; fi; }
+
+if [ "$SVC_MODE" = 1 ]; then
+  step "PiLNK ACCOUNT"
+  if id -u pilnk-svc >/dev/null 2>&1; then
+    ok "Account pilnk-svc already exists"
+  else
+    sudo useradd --system --home-dir "$SVC_HOME" --create-home --shell /usr/sbin/nologin pilnk-svc || {
+      err "Could not create the pilnk-svc account."; exit 1; }
+    ok "Created pilnk-svc: PiLNK runs as this account, with no admin rights"
+  fi
+  # Groups from rootside/PRIVILEGES.md (AJ OK, 29 Nov): video = the Pi's power
+  # and throttle readings, systemd-journal = Remote Assist can read the logs.
+  # No plugdev: the app never opens a dongle, and datalink-install.sh runs its
+  # decoder as the owner who installs it, not as pilnk-svc.
+  for g in video systemd-journal; do
+    getent group "$g" >/dev/null 2>&1 && sudo usermod -aG "$g" pilnk-svc
+  done
+fi
+
 # ── Clone / update PiLNK ──────────────────────────────────
 step "PiLNK APPLICATION"
-PILNK_DIR="$HOME/pilnk"
-
-if [ -d "$PILNK_DIR/.git" ]; then
+if as_svc test -d "$PILNK_DIR/.git"; then
   info "Updating existing PiLNK installation..."
-  cd "$PILNK_DIR"
-  git pull -q origin main 2>/dev/null || git pull -q origin master 2>/dev/null || true
+  as_svc git -C "$PILNK_DIR" pull -q origin main 2>/dev/null || as_svc git -C "$PILNK_DIR" pull -q origin master 2>/dev/null || true
   ok "PiLNK updated"
 else
   info "Cloning PiLNK..."
-  git clone -q https://github.com/slingb1ade/PiLNK.git "$PILNK_DIR" 2>/dev/null || {
+  as_svc git clone -q https://github.com/slingb1ade/PiLNK.git "$PILNK_DIR" 2>/dev/null || {
     err "Could not clone PiLNK from GitHub."
     err "Check that https://github.com/slingb1ade/PiLNK is reachable."
     exit 1
   }
   ok "PiLNK cloned"
 fi
-cd "$PILNK_DIR"
+# PiLNK OS build: the app clone is the build clone's commit (PILNK_IMAGE_REF),
+# never whatever main is now, before root runs anything from it.
+if [ "${PILNK_IMAGE:-}" = 1 ] && [ -n "${PILNK_IMAGE_REF:-}" ]; then
+  [[ $PILNK_IMAGE_REF =~ ^[0-9a-f]{40}$ ]] || { err "PILNK_IMAGE_REF is not a commit"; exit 1; }
+  as_svc git -C "$PILNK_DIR" fetch -q origin "$PILNK_IMAGE_REF" 2>/dev/null || true
+  as_svc git -C "$PILNK_DIR" checkout -q -B main "$PILNK_IMAGE_REF" || {
+    err "Could not put the app on commit $PILNK_IMAGE_REF."; exit 1; }
+fi
+[ "$SVC_MODE" = 1 ] || cd "$PILNK_DIR"
 APP_PY="$PILNK_DIR/app.py"
 CONFIG_JSON="$PILNK_DIR/config.json"
 
@@ -317,9 +371,9 @@ CONFIG_JSON="$PILNK_DIR/config.json"
 # prompt, images install headless. A Pi 3 / under-1.5 GiB board gets aircraft-only mode, and the
 # ATC audio engine block below skips its build. Exit 3 is caught here: this script runs set -e.
 PF_AIRCRAFT_ONLY=0
-if [ -f "$PILNK_DIR/hwtier.sh" ]; then
+if as_svc test -f "$PILNK_DIR/hwtier.sh"; then
   PF_RC=0
-  PF_HW_LINE="$(bash "$PILNK_DIR/hwtier.sh" --audio-ok 2>/dev/null)" || PF_RC=$?
+  PF_HW_LINE="$(as_svc bash "$PILNK_DIR/hwtier.sh" --audio-ok 2>/dev/null)" || PF_RC=$?
   if [ "$PF_RC" -eq 3 ]; then
     PF_AIRCRAFT_ONLY=1
     echo ""
@@ -350,48 +404,48 @@ ok "Python packages installed"
 # app.py writes it here itself. Location is set on pilnk.io and adopted from the
 # ping response (see _adopt_server_location() in app.py).
 step "NODE CONFIG"
-if [ ! -f "$APP_PY" ]; then
+if ! as_svc test -f "$APP_PY"; then
   err "app.py not found — the GitHub clone may have failed."
   exit 1
 fi
-if ! grep -q "aircraft_json_path" "$APP_PY"; then
+if ! as_svc grep -q "aircraft_json_path" "$APP_PY"; then
   warn "This app.py predates the aircraft_json_path key (1.2.10.1)."
   warn "The node may read the dump1090-fa path instead of the configured one. Update PiLNK."
 fi
 # ── Dashboard port (claim-safe) — probe + rationale live in pilnk-hw-setup.sh ──
 if [ "${PILNK_IMAGE:-}" = 1 ]; then
   # Image: config.json is the clean template, byte for byte.
-  [ -f "$PILNK_DIR/$IMAGE_TEMPLATE_REL" ] || { err "$IMAGE_TEMPLATE_REL missing from the clone"; exit 1; }
-  cp "$PILNK_DIR/$IMAGE_TEMPLATE_REL" "$CONFIG_JSON"
-  DASHBOARD_PORT="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["dashboard_port"]))' "$CONFIG_JSON")"
+  as_svc test -f "$PILNK_DIR/$IMAGE_TEMPLATE_REL" || { err "$IMAGE_TEMPLATE_REL missing from the clone"; exit 1; }
+  as_svc cp "$PILNK_DIR/$IMAGE_TEMPLATE_REL" "$CONFIG_JSON"
+  DASHBOARD_PORT="$(as_svc python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["dashboard_port"]))' "$CONFIG_JSON")"
 else
 hw_dashboard_port
 
 printf '{\n  "auto_update": true,\n  "aircraft_json_path": "%s",\n  "vhf_serial": "%s",\n  "dashboard_port": %s\n}\n' "$AIRCRAFT_JSON_PATH" "$VHF_SERIAL" "$DASHBOARD_PORT" \
-  > "$CONFIG_JSON"
+  | as_svc tee "$CONFIG_JSON" > /dev/null
 fi  # PILNK_IMAGE
 ok "config.json written — pairing code will show on first boot (aircraft_json_path → ${AIRCRAFT_JSON_PATH}; vhf_serial → ${VHF_SERIAL:-none}; dashboard_port → ${DASHBOARD_PORT}; auto_update ON)"
 
 # Keep config.json + secret out of git (survives any future pull)
 GITIGNORE="$PILNK_DIR/.gitignore"
-touch "$GITIGNORE"
-grep -q "config.json" "$GITIGNORE" 2>/dev/null || echo "config.json" >> "$GITIGNORE"
-grep -q ".secret_key" "$GITIGNORE" 2>/dev/null || echo ".secret_key" >> "$GITIGNORE"
+as_svc touch "$GITIGNORE"
+as_svc grep -q "config.json" "$GITIGNORE" 2>/dev/null || echo "config.json" | as_svc tee -a "$GITIGNORE" > /dev/null
+as_svc grep -q ".secret_key" "$GITIGNORE" 2>/dev/null || echo ".secret_key" | as_svc tee -a "$GITIGNORE" > /dev/null
 
 # Disable whisper import if present (crashes without faster-whisper)
-if grep -q "^from whisper_atc" "$APP_PY"; then
-  sed -i 's/^from whisper_atc/# from whisper_atc  # disabled/' "$APP_PY"
+if as_svc grep -q "^from whisper_atc" "$APP_PY"; then
+  as_svc sed -i 's/^from whisper_atc/# from whisper_atc  # disabled/' "$APP_PY"
   ok "Whisper import disabled (not installed)"
 fi
 
 # ── Syntax check app.py ────────────────────────────────────
 step "SYNTAX CHECK"
-if python3 -m py_compile "$APP_PY" 2>/dev/null; then
+if as_svc python3 -m py_compile "$APP_PY" 2>/dev/null; then
   ok "app.py syntax OK"
 else
   err "app.py has a syntax error — restoring clean copy from GitHub..."
-  git checkout app.py 2>/dev/null || true
-  if python3 -m py_compile "$APP_PY" 2>/dev/null; then
+  as_svc git -C "$PILNK_DIR" checkout app.py 2>/dev/null || true
+  if as_svc python3 -m py_compile "$APP_PY" 2>/dev/null; then
     ok "app.py restored"
   else
     err "Could not fix app.py — please report at pilnk.io/forum"
@@ -401,8 +455,7 @@ fi
 
 # ── Systemd service ───────────────────────────────────────
 step "SERVICE SETUP"
-SERVICE_FILE="/etc/systemd/system/pilnk.service"
-sudo tee "$SERVICE_FILE" > /dev/null << SVCEOF
+sudo tee /etc/systemd/system/pilnk.service > /dev/null << SVCEOF
 [Unit]
 Description=PiLNK — The Open Source ATC Network (Trixie/readsb/Airspy)
 After=network.target ${SVC_AFTER}
@@ -417,7 +470,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-User=$USER
+User=$SVC_USER
 WorkingDirectory=$PILNK_DIR
 Environment=PYTHONUNBUFFERED=1
 # app.py logs non-ASCII (✓ → — etc). If the node's locale is C/POSIX rather
@@ -443,6 +496,29 @@ if [ "${PILNK_IMAGE:-}" != 1 ]; then   # image: unit stays disabled; first boot 
   sudo systemctl enable pilnk -q
 fi
 
+# ── Root's own signed copy (Part B) ───────────────────────
+# A new install hands root its signed copy now, while the owner is watching:
+# rootsync installs itself from the fresh clone (the one moment root trusts the
+# user's folder, the same first trust as the S1 self-install), then syncs. With
+# root_policy=switch in the release, that first good sync renders every root
+# unit, the udev rule and pilnk-svc's fixed sudo list from the signed copy. It
+# reads the PiLNK user from pilnk.service, which is why the unit is written
+# first. If the sync can't finish now (no internet), the 10-minute timer does it.
+ROOT_SWITCHED=0
+if [ "$SVC_MODE" = 1 ]; then
+  step "ROOT'S SIGNED COPY"
+  sudo bash "$PILNK_DIR/rootsync.sh" --install-self 2>/dev/null || warn "rootsync did not install itself"
+  sudo /usr/local/lib/pilnk/rootsync 2>/dev/null || true
+  if python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("switched") else 1)' \
+       "$ROOT_BASE/state/status.json" 2>/dev/null; then
+    ROOT_SWITCHED=1
+    ok "Root runs only signed PiLNK code (from $ROOT_BASE/current)"
+  else
+    warn "Root's signed copy is not ready yet. The node will finish switching on its own"
+    warn "within about 10 minutes once it can reach pilnk.io and GitHub."
+  fi
+fi
+
 # ── Passwordless restart for unattended OTA ───────────────
 # update.sh restarts the service with `sudo -n systemctl restart pilnk` after
 # pulling new code. Without a NOPASSWD sudoers rule that non-interactive sudo
@@ -451,6 +527,7 @@ fi
 # tightly-scoped rule: this service user may run ONLY the pilnk restart/start/
 # stop with no password. Validated with `visudo -c` before install; a malformed
 # file is discarded so we can never break sudo on the operator's box.
+if [ "$SVC_MODE" != 1 ]; then   # new installs: root's signed copy renders pilnk-svc's fixed list
 SUDOERS_FILE="/etc/sudoers.d/pilnk-ota"
 SUDOERS_TMP="$(mktemp)"
 SYSTEMCTL_BIN="$(command -v systemctl || echo /usr/bin/systemctl)"
@@ -466,6 +543,7 @@ else
   warn "Could not validate sudoers rule — skipping (OTA will need a manual restart)"
 fi
 rm -f "$SUDOERS_TMP"
+fi  # SVC_MODE
 
 # Clear any prior failed state FIRST. If a previous install crash-looped, systemd
 # hits its start limit and marks the unit failed — after which `restart` silently
@@ -497,7 +575,7 @@ fi  # PILNK_IMAGE
 # service is up (the watchdog judges a running dashboard, after a 60 s grace).
 # The operator's sudo is still warm, so the bootstrap's `sudo -n` works.
 # Idempotent, logs to update.log, and never fatal to the install.
-if [ "${PILNK_IMAGE:-}" != 1 ] && [ -f "$PILNK_DIR/bootstrap-selfheal.sh" ]; then
+if [ "$SVC_MODE" != 1 ] && [ "${PILNK_IMAGE:-}" != 1 ] && [ -f "$PILNK_DIR/bootstrap-selfheal.sh" ]; then
   PILNK_DIR="$PILNK_DIR" bash "$PILNK_DIR/bootstrap-selfheal.sh" 2>/dev/null || true
   if systemctl is-enabled --quiet pilnk-sdr-recover.timer 2>/dev/null; then
     ok "Self-heal wired (receiver unplug/replug recovery, 3-min safety check, dashboard watchdog)"
@@ -520,6 +598,10 @@ fi
 printf "  ${BOLD}Pairing:${RESET}      open the dashboard — a pairing code shows at the top\n"
 printf "  ${BOLD}Claim it:${RESET}     pilnk.io → Profile → enter the code to link this node\n"
 printf "  ${BOLD}Location:${RESET}     set it on pilnk.io → Profile → your node\n"
+if [ "$SVC_MODE" = 1 ]; then
+  printf "  ${BOLD}Account:${RESET}      PiLNK runs as its own account, pilnk-svc, with no admin rights.\n"
+  printf "                Its files: ${CYAN}sudo -u pilnk-svc ls %s${RESET}\n" "$PILNK_DIR"
+fi
 case "$DECODER_MODE" in
   airspy)  printf "  ${BOLD}Decoder:${RESET}      Airspy → airspy_adsb → readsb (net-only)\n" ;;
   rtlsdr)  printf "  ${BOLD}Decoder:${RESET}      RTL-SDR → readsb (SN ${ADSB_SERIAL:-?})\n" ;;
@@ -576,6 +658,23 @@ echo ""
 if [ "${PF_AIRCRAFT_ONLY:-0}" = 1 ]; then
   step "ATC AUDIO ENGINE"
   info "Skipped: aircraft-only board (see the note near the start). PiLNK runs normally."
+  echo ""
+elif [ "$SVC_MODE" = 1 ]; then
+  # Built by root from its signed copy, never from the PiLNK account's folder:
+  # the rendered pilnk-audio-build unit (the same one every update uses) sets
+  # root's build area and state file and runs current/pilnkradio-install.sh.
+  # Running that script by hand would build from $HOME/pilnk instead.
+  step "ATC AUDIO ENGINE"
+  if [ "$ROOT_SWITCHED" = 1 ] && [ -f "$ROOT_BASE/current/pilnkradio-install.sh" ]; then
+    info "Building the live ATC audio engine (~3-5 min). PiLNK itself is already"
+    info "installed — nothing below can affect your ADS-B feed."
+    echo ""
+    sudo systemctl start pilnk-audio-build \
+      || warn "ATC audio engine did not finish — PiLNK is unaffected. It retries with the next update."
+  else
+    info "Skipped for now: it builds from root's signed copy, which is still syncing."
+    info "It builds with the next PiLNK update. PiLNK itself is running."
+  fi
   echo ""
 elif [ -f "$PILNK_DIR/pilnkradio-install.sh" ]; then
   step "ATC AUDIO ENGINE"

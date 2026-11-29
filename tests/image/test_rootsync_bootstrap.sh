@@ -35,6 +35,11 @@ ok bt_pinned_equals_repo_signers 'sed -n "/<<'"'"'SIGNERS'"'"'\$/,/^SIGNERS\$/p"
 bt_setup; IS
 ok bt_install_self_layout_safe '[ "$RC" = 0 ] && [ -x "$LIB/rootsync" ] && [ -x "$LIB/rootsync-run" ] && [ -f "$LIB/release-check.sh" ] && cmp -s "$RSB/trust/release_signers" "$ROOT/pinned" && [ -f "$P/etc/systemd/system/pilnk-rootsync.timer" ] && [ -z "$(find $(paths) \( ! -uid "$ME" -o \( ! -type l -perm /022 \) \) -print)" ]'
 ok bt_install_self_enables_timer 'grep -q "systemctl enable pilnk-rootsync.timer" "$CALLS" && grep -q "systemctl --no-block start pilnk-rootsync" "$CALLS" && [ ! -e "$RSB/current" ]'
+# --- image build card: with state/image-hold, install-self enables the timer
+# but starts neither the sync nor the timer (the build syncs inline itself)
+bt_setup; mkdir -p "$RSB/state"; : > "$RSB/state/image-hold"; : > "$CALLS"; IS
+ok bt_install_self_hold_starts_nothing '[ "$RC" = 0 ] && [ -x "$LIB/rootsync" ] && grep -q "systemctl enable pilnk-rootsync.timer" "$CALLS" && ! grep -Eq "systemctl .*start" "$CALLS"'
+bt_setup; IS
 B=$(mtimes); : > "$CALLS"; sleep 1; IS; A=$(mtimes)
 ok bt_install_self_idempotent '[ "$RC" = 0 ] && [ "$B" = "$A" ] && ! grep -q "systemctl enable" "$CALLS"'
 

@@ -7,8 +7,13 @@
 #     ROOT  filesystem root ("" or "/" for the live system)
 #     BOOT  the boot partition (/boot/firmware)
 #   prints one "FAIL <check>: <path>" line per problem and returns the count
-#   (capped at 255). Env PILNK_DIR overrides $ROOT/home/pilnk/pilnk;
-#   STERILE_TEMPLATE overrides the config template.
+#   (capped at 255). The app folder is $ROOT/home/pilnk-svc/pilnk where it
+#   exists (Part B phase 2 images), else $ROOT/home/pilnk/pilnk; env PILNK_DIR
+#   overrides it. On a pilnk-svc image the build card's own clone stays at
+#   $ROOT/home/pilnk/pilnk: it gets the same clone checks and no config.json.
+#   Where root's signed copy exists ($ROOT/var/lib/pilnk/current) it must be
+#   switched, held for first boot, free of sync scratch, and first boot must
+#   run root's code from it. STERILE_TEMPLATE overrides the config template.
 #
 # Read-only, and it never prints file contents: saved-connection directories are
 # only tested for being non-empty (the entries are never listed), the shadow file
@@ -71,10 +76,23 @@ _sc_unit_files() { # root unit
   done < <(_sc_wants "$1" "$2")
 }
 
+# the app folder for root R (see the header)
+sterile_app_dir() { # root
+  if [ -n "${PILNK_DIR:-}" ]; then printf '%s\n' "$PILNK_DIR"
+  elif [ -d "$1/home/pilnk-svc/pilnk" ]; then printf '%s\n' "$1/home/pilnk-svc/pilnk"
+  else printf '%s\n' "$1/home/pilnk/pilnk"; fi
+}
+# every PiLNK clone on root R: the app folder, then the build clone if separate
+sterile_clones() { # root
+  local d; d=$(sterile_app_dir "$1"); printf '%s\n' "$d"
+  [ "$d" != "$1/home/pilnk/pilnk" ] && [ -d "$1/home/pilnk/pilnk" ] && printf '%s\n' "$1/home/pilnk/pilnk"
+  return 0
+}
+
 sterile_check() {
-  local R="${1%/}" B="${2%/}" D home h f u st
+  local R="${1%/}" B="${2%/}" D home h f u st C BASE
   _SC_N=0; _SC_R="$R"
-  D="${PILNK_DIR:-$R/home/pilnk/pilnk}"
+  D=$(sterile_app_dir "$R")
 
   # -- logins
   _sc_none_matching ssh-hostkeys "$R/etc/ssh" -maxdepth 1 -name 'ssh_host_*'
@@ -152,19 +170,35 @@ sterile_check() {
   else
     _sc_fail config-json "$D/config.json"
   fi
-  _sc_absent secret-key "$D/.secret_key"
-  _sc_absent git-reflog "$D/.git/logs"
-  # a [user] section in the clone's config is a git identity (name/email); only
-  # the section header is matched, the values are never read out
-  if [ -f "$D/.git/config" ] && grep -qiE '^[[:space:]]*\[user([[:space:]]|\])' "$D/.git/config" 2>/dev/null; then
-    _sc_fail git-identity "$D/.git/config"
+  while IFS= read -r C; do
+    _sc_absent secret-key "$C/.secret_key"
+    _sc_absent git-reflog "$C/.git/logs"
+    # a [user] section in the clone's config is a git identity (name/email); only
+    # the section header is matched, the values are never read out
+    if [ -f "$C/.git/config" ] && grep -qiE '^[[:space:]]*\[user([[:space:]]|\])' "$C/.git/config" 2>/dev/null; then
+      _sc_fail git-identity "$C/.git/config"
+    fi
+    _sc_absent update-log "$C/update.log"
+    _sc_absent ota-state "$C/ota_state.json"
+    _sc_absent no-receiver "$C/.no_receiver"
+    _sc_dir_empty capsules "$C/capsules"
+    _sc_dir_empty history-data "$C/history"
+    _sc_none_matching history-data "$C" -maxdepth 1 -name 'history_day.json*'
+    [ "$C" != "$D" ] && _sc_absent build-clone-config "$C/config.json"
+  done < <(sterile_clones "$R")
+
+  # -- root's signed copy (Part B phase 2 images)
+  BASE="$R/var/lib/pilnk"
+  if [ -e "$BASE/current" ]; then
+    [ -f "$BASE/state/image-hold" ] || _sc_fail root-not-held "$BASE/state/image-hold"
+    python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("switched") is True else 1)' \
+      "$BASE/state/status.json" 2>/dev/null || _sc_fail root-not-switched "$BASE/state/status.json"
+    _sc_none_matching root-temp "$BASE/state" -mindepth 1 -maxdepth 1 \( -name 'release.*' -o -name 'render.*' \)
+    if [ -f "$R/usr/local/sbin/pilnk-firstboot" ] \
+       && ! grep -qxF 'ROOT_CODE="${PILNK_ROOT_CODE:-/var/lib/pilnk/current}"' "$R/usr/local/sbin/pilnk-firstboot"; then
+      _sc_fail firstboot-root-code "$R/usr/local/sbin/pilnk-firstboot"
+    fi
   fi
-  _sc_absent update-log "$D/update.log"
-  _sc_absent ota-state "$D/ota_state.json"
-  _sc_absent no-receiver "$D/.no_receiver"
-  _sc_dir_empty capsules "$D/capsules"
-  _sc_dir_empty history-data "$D/history"
-  _sc_none_matching history-data "$D" -maxdepth 1 -name 'history_day.json*'
   _sc_dir_empty transcripts "$R/home/pilnk/atc-stt"
   _sc_absent firstboot-markers "$R/var/lib/pilnk-firstboot"
   _sc_absent firstboot-log "$R/var/log/pilnk-firstboot.log"
@@ -192,6 +226,11 @@ sterile_check() {
   _sc_unit_files "$R" pilnk-wifi-setup.service
   while IFS= read -r f; do _sc_fail pilnk-enabled "$f"; done < <(_sc_wants "$R" pilnk.service)
   while IFS= read -r f; do _sc_fail readsb-enabled "$f"; done < <(_sc_wants "$R" readsb.service)
+  # the ATC engine has no config until first boot writes it; enabled it would crash-loop
+  while IFS= read -r f; do _sc_fail pilnkradio-enabled "$f"; done < <(_sc_wants "$R" pilnkradio.service)
+  # root's build area (sources, objects, the rtl-sdr-blog clone's reflog with
+  # the build card's name) is rebuilt on demand; the image ships it empty
+  _sc_none_matching root-build-leftovers "$R/var/lib/pilnk/build" -mindepth 1 -maxdepth 1
 
   local n=$_SC_N
   [ "$n" -gt 255 ] && n=255

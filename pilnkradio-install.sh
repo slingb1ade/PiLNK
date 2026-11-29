@@ -144,6 +144,14 @@ _stuck_pkgs() {
 }
 # <<< stuck-pkgs
 
+# ── PiLNK OS build card (Task 13 review C1) ──────────────────
+# Root's own copy is held on the build card (state/image-hold beside root's
+# build area): a root build there is an image build. Build the engine and
+# denoise only; no config, no udev rule, not enabled. First boot writes those.
+if [ -n "${PILNK_ROOT_BUILD:-}" ] && [ -f "$(dirname "$PILNK_ROOT_BUILD")/state/image-hold" ]; then
+    PILNKRADIO_SKIP_CONFIG=1
+fi
+
 # ── Denoise-only run (4 Oct 2026) ───────────────────────────
 # update.sh asks for this when the engine is fine but the live-denoise files
 # are missing or out of date: it writes "denoise" to the task file and starts
@@ -449,9 +457,30 @@ SERIAL=""
 # PILNKRADIO_SERIAL / PILNKRADIO_NONINTERACTIVE let this run unattended, which
 # is how the OTA and install.sh now call it. A human running it by hand gets
 # exactly the prompts they always did.
+# Part B (Task 13 review I3): root builds from its own unit, which cannot carry
+# the serial install.sh chose. That choice is in the PiLNK config as vhf_serial;
+# read it as data (a regular file, serial shape only), never sourced.
+APP_SERIAL=""
+if [ -z "${PILNKRADIO_SERIAL:-}" ] && [ -n "${PILNK_ROOT_BUILD:-}" ]; then
+    APP_SERIAL="$(timeout 5 python3 -I -c '
+import json, os, re, stat, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    st = os.fstat(fd)
+    if stat.S_ISREG(st.st_mode) and st.st_size <= 65536:
+        v = json.loads(os.read(fd, 65537).decode("utf-8")).get("vhf_serial", "")
+        if isinstance(v, str) and re.fullmatch(r"[0-9A-Za-z]{1,16}", v):
+            print(v)
+except Exception:
+    pass
+' "${PILNK_APP_DIR:-$HOME/pilnk}/config.json" 2>/dev/null)"
+fi
 if [ -n "${PILNKRADIO_SERIAL:-}" ]; then
     SERIAL="$PILNKRADIO_SERIAL"
     ok "radio dongle: $SERIAL (from environment)"
+elif [ -n "$APP_SERIAL" ]; then
+    SERIAL="$APP_SERIAL"
+    ok "radio dongle: $SERIAL (from the PiLNK config)"
 elif [ ${#CANDIDATES[@]} -eq 1 ] && [ -z "$DUPES" ] \
    && { [ "$DECODER_ACTIVE" -eq 0 ] || [ -n "$CLAIMED" ]; }; then
     SERIAL="${CANDIDATES[0]}"

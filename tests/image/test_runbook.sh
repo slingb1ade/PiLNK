@@ -41,8 +41,8 @@ ok "ship: section 2 clones main, with no patches and no branch" \
    'has "$S2" "git clone https://github.com/slingb1ade/PiLNK.git ~/pilnk" && ! has "$S2" "git am|sterile-patches|switch -c"'
 ok "ship: section 2 shows which release the image is" \
    'has "$S2" "git -C ~/pilnk log --oneline -1" && has "$S2" "cat ~/pilnk/VERSION"'
-ok "ship: section 2 says a main-built first boot logs update: ok; only a branch build skips it" \
-   'has "$S2" "update: ok" && has "$S2" "update skipped"'
+ok "ship: section 2 says a first boot logs update: ok, and the build needs the signed release commit (Task 13)" \
+   'has "$S2" "update: ok" && has "$S2" "signed release" && has "$S2" "checkout --detach"'
 ok "ship: no patches or pinned base left anywhere in the runbook" \
    '! grep -qiE "\.patch|git am|switch -c|fba3ccd" "$RB"'
 ok "ship: section 1 runs write-build-userdata.sh from an up-to-date clone of main" \

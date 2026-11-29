@@ -63,11 +63,15 @@ cat ~/pilnk/VERSION
 Expect: the newest release commit (`Release v1.6.24 ...` or later) and its version number.
 Note both down: that is the release this image carries.
 
-Two things matter here:
+Three things matter here:
 
-- **Stay on `main`.** First boot then runs the normal self-update, and on a test card the log
-  (`/var/log/pilnk-firstboot.log`) reads `update: ok`. A card built from any other branch skips that update
-  and logs `test build: update skipped (branch ...)`; that is only for testing unreleased code.
+- **Build only from a signed release.** This clone (`~/pilnk`) is the build card's tool. The build
+  installs PiLNK for the `pilnk-svc` account in `/home/pilnk-svc/pilnk`, and root's own signed copy in
+  `/var/lib/pilnk`, both from the newest signed release. It refuses unless this clone is at exactly that
+  release's commit. If `main` has moved on since the last release, the build prints the commit to use:
+  `git -C ~/pilnk checkout --detach <commit>`, then run the build again.
+- **The app stays on `main`.** First boot then runs the normal self-update, and on a test card the log
+  (`/var/log/pilnk-firstboot.log`) reads `update: ok`.
 - **Never run `git config user.name` or `user.email` in the clone.** Nothing is committed on the Pi, so no
   identity is needed, and a stored one would sit in `.git/config` on every card.
   (Sterilise also removes any `[user]` section and its check fails if one is left, as a second guard.)
@@ -84,9 +88,16 @@ bash ~/pilnk/image/pilnk-image-build.sh
 It refuses, and says why, if: the user is not `pilnk`, the OS is not Trixie, it is not 64-bit,
 a dongle is plugged in, `growpart` or `dnsmasq-base` (the Wi-Fi setup hotspot needs it) is missing,
 or it is not run from `~/pilnk`.
-It installs PiLNK without starting it, and installs the first-boot and Wi-Fi setup units **disabled**.
+It creates the `pilnk-svc` account and installs PiLNK for it without starting it. Root's signed copy is
+filled and switched from birth, but **held** (`/var/lib/pilnk/state/image-hold`): nothing of root's runs on
+the build card, and first boot lifts the hold. The ATC audio engine is built by root from that copy.
+The first-boot and Wi-Fi setup units are installed **disabled**, from root's signed copy.
+After the install it also refuses, and changes nothing more, if root's copy did not switch (the card could
+not reach pilnk.io and GitHub), or the release is not this clone's commit (see section 2).
+The login user `pilnk` is unchanged; it keeps its sudo. PiLNK itself runs as `pilnk-svc`, which has none.
 
-Expect: ends with "Build done" and "Next step:  sudo bash image/pilnk-sterilise.sh". PiLNK is not running.
+Expect: ends with "Build done from signed release X.Y.Z (<commit>)", "Root's copy is held until first boot"
+and "Next step:  sudo bash image/pilnk-sterilise.sh". PiLNK is not running.
 
 ## 4. Denylist (private strings only)
 
