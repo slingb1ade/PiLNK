@@ -1292,8 +1292,83 @@ AIRFRAME_LIMITS = {
     'H125': (20000, 180), 'H130': (20000, 180), 'H135': (20000, 190),
     'H145': (20000, 190), 'H160': (20000, 200), 'H175': (20000, 200),
     'A139': (20000, 200), 'A169': (20000, 190), 'A189': (20000, 200),
-    'S76' : (20000, 200), 'S92' : (20000, 200), 'MD90': (18000, 170),
+    'S76' : (20000, 200), 'S92' : (20000, 200),
+    'G2CA': (14000, 150),   # Guimbal Cabri G2: ceiling ~13,000 ft (ZK-IKO sent 50,175 ft, 25 Nov 2026)
+
+    # Airliners (AJ 29 Nov 2026: "limit airliners to their manufacturer's max ceiling"). The certified
+    # maximum operating altitude + about 2,000 ft; ground speed 800 kt so a jet-stream tailwind is never
+    # rejected (the records cap fastest at 750 anyway). UAL55, a 767-300 (ceiling 43,100), topped Today's
+    # Records at 57,900 on 29 Nov. A type missing from here still has the 60,000 ft gate and the jump rule.
+    'A318': (42000, 800), 'A319': (42000, 800), 'A320': (42000, 800), 'A321': (42000, 800),   # 39,100-39,800
+    'A19N': (42000, 800), 'A20N': (42000, 800), 'A21N': (42000, 800),
+    'A306': (43000, 800), 'A30B': (43000, 800), 'A310': (43000, 800),                         # 40,000-41,000
+    'A332': (43500, 800), 'A333': (43500, 800), 'A337': (43500, 800), 'A338': (43500, 800),   # 41,450
+    'A339': (43500, 800), 'A342': (43500, 800), 'A343': (43500, 800), 'A345': (43500, 800), 'A346': (43500, 800),
+    'A359': (45100, 800), 'A35K': (45100, 800), 'A388': (45100, 800),                         # 43,100
+    'BCS1': (43000, 800), 'BCS3': (43000, 800),                                               # A220 41,000
+    'B712': (39000, 800),                                                                     # 717 37,000
+    'B721': (44000, 800), 'B722': (44000, 800),                                               # 727 42,000
+    'B733': (39000, 800), 'B734': (39000, 800), 'B735': (39000, 800),                         # 737 classic 37,000
+    'B736': (43000, 800), 'B737': (43000, 800), 'B738': (43000, 800), 'B739': (43000, 800),   # 737 NG 41,000
+    'B37M': (43000, 800), 'B38M': (43000, 800), 'B39M': (43000, 800), 'B3XM': (43000, 800),   # 737 MAX 41,000
+    'B742': (47100, 800), 'B744': (47100, 800), 'B748': (45100, 800),                         # 45,100 / 43,100
+    'B752': (44000, 800), 'B753': (44000, 800),                                               # 757 42,000
+    'B762': (45100, 800), 'B763': (45100, 800), 'B764': (45100, 800),                         # 767 43,100
+    'B772': (45100, 800), 'B773': (45100, 800), 'B77L': (45100, 800), 'B77W': (45100, 800),   # 777 43,100
+    'B778': (45100, 800), 'B779': (45100, 800),
+    'B788': (45100, 800), 'B789': (45100, 800), 'B78X': (45100, 800),                         # 787 43,100
+    'CRJ1': (43000, 800), 'CRJ2': (43000, 800), 'CRJ7': (43000, 800), 'CRJ9': (43000, 800),   # CRJ 41,000
+    'CRJX': (43000, 800),
+    'E135': (39000, 800), 'E145': (39000, 800),                                               # ERJ 37,000
+    'E170': (43000, 800), 'E75S': (43000, 800), 'E75L': (43000, 800), 'E190': (43000, 800),   # E-Jet 41,000
+    'E195': (43000, 800), 'E290': (43000, 800), 'E295': (43000, 800),
+    'MD11': (45000, 800), 'MD81': (39000, 800), 'MD82': (39000, 800), 'MD83': (39000, 800),   # MD-80 37,000
+    'MD87': (39000, 800), 'MD88': (39000, 800),
+    'MD90': (39000, 800),   # the MD-90 airliner (37,000). Was filed as a helicopter at 18,000; MD Explorer is EXPL
+    'DC93': (37000, 800), 'DC95': (37000, 800),                                               # DC-9 35,000
+    'SU95': (42000, 800),                                                                     # Superjet 40,000
 }
+
+
+# ── Altitude continuity for the day's "highest" (JG thread 98, 25 Nov 2026) ──
+# The gates above miss a bad altitude that is under 60,000 ft on a type with no
+# AIRFRAME_LIMITS entry. Three in one day: a Southwest 737 descending through
+# 17,750 ft reported once at 59,500; an A320 climbing through 28,475 reported once
+# at 58,900; a Cabri G2 on the ground broadcast 50,175 ft for 3.5 minutes. No real
+# aircraft jumps like that, so the record only takes an altitude that follows on
+# from the same aircraft's last one. Records only: the map and the ping still
+# carry every frame as received.
+ALT_JUMP_FT     = 1500   # allowance for rounding and a missed poll
+ALT_RATE_FPM    = 6000   # a brisk climb or dive, beyond any airliner
+ALT_STALE_S     = 90     # nothing consistent for this long: follow the new value, but never trust it
+ALT_TRACK_TTL_S = 300    # not seen for this long: forget the aircraft
+_alt_track = {}          # hex -> {'alt', 't' (last consistent frame), 'seen', 'ok'}
+_alt_prune_at = [0.0]
+_stats_clock = time.monotonic
+
+
+def _alt_record_ok(hex_code, alt, now):
+    """May this altitude count toward the day's highest? Updates the tracker either way."""
+    s = _alt_track.get(hex_code)
+    if s is None or now - s['seen'] > ALT_TRACK_TTL_S:
+        _alt_track[hex_code] = {'alt': alt, 't': now, 'seen': now, 'ok': True}
+        return False                     # first sighting: nothing to follow on from yet
+    s['seen'] = now
+    dt = max(0.0, now - s['t'])
+    if abs(alt - s['alt']) <= ALT_JUMP_FT + ALT_RATE_FPM * dt / 60.0:
+        s['alt'], s['t'] = alt, now
+        return s['ok']
+    if dt > ALT_STALE_S:                 # stuck on a jump: follow it, but it never counts
+        s['alt'], s['t'], s['ok'] = alt, now, False
+    return False
+
+
+def _alt_track_prune(now):
+    if now - _alt_prune_at[0] < 60:
+        return
+    _alt_prune_at[0] = now
+    for h in [h for h, s in _alt_track.items() if now - s['seen'] > ALT_TRACK_TTL_S]:
+        del _alt_track[h]
 
 
 def _airframe_implausible(hex_up, alt, gs):
@@ -1547,6 +1622,8 @@ def compute_node_stats(aircraft):
         # Live phases
         climbing = cruising = descending = approach = 0
         hour = int(time.strftime('%H'))
+        now = _stats_clock()
+        _alt_track_prune(now)
 
         for ac in aircraft:
             alt_raw = ac.get('alt_baro', 0) or ac.get('alt', 0) or 0; alt = 0 if alt_raw == 'ground' else int(alt_raw)
@@ -1586,8 +1663,11 @@ def compute_node_stats(aircraft):
             if not bad_frame and STATS_MIN_SPEED_KTS <= speed <= STATS_MAX_SPEED_KTS and (not node_stats['fastest'] or speed > node_stats['fastest']['val']):
                 node_stats['fastest'] = {'cs': cs, 'val': speed}
 
-            # Highest (gated — see STATS_MAX_ALT_FT above; rejects decode glitches)
-            if not bad_frame and 0 < alt <= STATS_MAX_ALT_FT and (not node_stats['highest'] or alt > node_stats['highest']['val']):
+            # Highest (gated — see STATS_MAX_ALT_FT above; rejects decode glitches —
+            # and must follow on from this aircraft's last altitude, see _alt_record_ok)
+            has_alt = hex_code and (ac.get('alt_baro') is not None or ac.get('alt') is not None)
+            alt_ok = _alt_record_ok(hex_code, alt, now) if has_alt else False
+            if alt_ok and not bad_frame and 0 < alt <= STATS_MAX_ALT_FT and (not node_stats['highest'] or alt > node_stats['highest']['val']):
                 node_stats['highest'] = {'cs': cs, 'val': alt}
 
             # Furthest (haversine in nm) — requires receiver location
