@@ -8,7 +8,7 @@ sec() { awk -v n="$1" '/^## /{p = ($2 == n".")} p' "$RB"; }   # section N's text
 has() { grep -qiE -- "$2" <<< "$1"; }
 
 S1=$(sec 1); S2=$(sec 2); S3=$(sec 3); S5=$(sec 5); S6=$(sec 6); S7=$(sec 7); S8=$(sec 8)
-ok "I5: section 1 is Ethernet only, no Wi-Fi in Imager" \
+ok "I5: section 1 is Ethernet only, no Wi-Fi in the setup" \
    'has "$S1" "ethernet" && has "$S1" "no wi-fi|do not set wi-fi|leave wi-fi" && ! grep -qi "Wi-Fi set here is fine" "$RB"'
 ok "M1: full-upgrade then reboot before the build" \
    'has "$S2$S3" "sudo apt update && sudo apt full-upgrade -y" && has "$S2$S3" "sudo reboot"'
@@ -23,8 +23,22 @@ ok "M12: first boot reboots once to grow the card" 'grep -qiE "first boot.*reboo
 ok "Inkpot M-2: save name ends .img (Inkpot adds .xz)" \
    'has "$S6" "save it as \`~/pilnk-images/pilnk-sterile\.img\`" && ! has "$S6" "save it as \`[^\`]*\.img\.xz\`" && has "$S6" "pilnk-sterile\.img\.xz"'
 ok "C2: test matrix checks the setup page with tar1090 installed" 'has "$S8" "lighttpd|tar1090"'
-ok "run 2: section 1 has the write-build-userdata.sh fallback when Imager leaves the stock template" \
-   'has "$S1" "write-build-userdata\.sh" && has "$S1" "user-data"'
+# 2 Dec 2026: Inkpot 0.8 writes the build card and its settings, so Imager and the
+# write-build-userdata.sh fallback are retired.
+ok "Inkpot: section 1 writes the build card with Inkpot 0.8 Inscribe and the Build card setup" \
+   'has "$S1" "Inkpot 0\.8" && has "$S1" "Inscribe" && has "$S1" "Build card"'
+ok "Inkpot: section 1 shows the read-back line to expect" \
+   'has "$S1" "written, verified, settings added \(pilnk-build\)"'
+ok "Inkpot: section 1 no longer opens Imager or runs write-build-userdata.sh" \
+   '! has "$S1" "open Raspberry Pi Imager" && ! grep -q "write-build-userdata" "$RB"'
+ok "Inkpot: the old script and its test are gone from the repo" \
+   '[ ! -e "$REPO/image/write-build-userdata.sh" ] && [ ! -e "$REPO/tests/image/test_build_userdata.sh" ]'
+ok "Inkpot: section 1 explains the changed host key warning on a rebuilt card" \
+   'has "$S1" "REMOTE HOST IDENTIFICATION HAS CHANGED" && has "$S1" "ssh-keygen -f ~/.ssh/known_hosts -R pilnk-build\.local"'
+ok "Inkpot: section 6 says Inkpot 0.8, no Inkpot v0.6 left" \
+   'has "$S6" "Inkpot 0\.8" && ! grep -q "Inkpot v0\.6" "$RB"'
+ok "Inkpot: section 7 no longer says section 1 made the clone of main" \
+   '! has "$S7" "the one section 1 uses"'
 ok "run 2: section 7 says denylist words and .pyc files can SKIP as stock Debian files" \
    'has "$S7" "unmodified Debian package file" && has "$S7" "denylist" && has "$S7" "\.pyc"'
 ok "12 Nov: section 8 points at the Wi-Fi setup event log and how to read it" \
@@ -45,8 +59,6 @@ ok "ship: section 2 says a first boot logs update: ok, and the build needs the s
    'has "$S2" "update: ok" && has "$S2" "signed release" && has "$S2" "checkout --detach"'
 ok "ship: no patches or pinned base left anywhere in the runbook" \
    '! grep -qiE "\.patch|git am|switch -c|fba3ccd" "$RB"'
-ok "ship: section 1 runs write-build-userdata.sh from an up-to-date clone of main" \
-   'has "$S1" "git clone https://github.com/slingb1ade/PiLNK.git ~/pilnk-main" && has "$S1" "git -C ~/pilnk-main pull --ff-only" && has "$S1" "bash ~/pilnk-main/image/write-build-userdata.sh"'
 ok "ship: section 7 verifies from the same clone of main, updated first" \
    'has "$S7" "git -C ~/pilnk-main pull --ff-only" && has "$S7" "cd ~/pilnk-main" && ! has "$S7" "pilnk-verify"'
 ok "ship: section 8 says a main-built card updates itself like any node" \

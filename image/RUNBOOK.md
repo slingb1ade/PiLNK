@@ -5,37 +5,38 @@ Nothing here holds a password or key. Use a spare card for the build, never the 
 
 ## 1. Flash the build card
 
-**Laptop**: open Raspberry Pi Imager and choose:
+You need Raspberry Pi OS Lite (64-bit), **Trixie**, as the `.img.xz` from raspberrypi.com
+(Software, operating system images). Keep it as `.img.xz`; Inkpot writes it as it is.
 
-- OS: Raspberry Pi OS Lite (64-bit), Trixie.
-- Hostname `pilnk-build`.
-- User `pilnk` with a temporary password (you will never reuse it).
-- SSH on (password login).
-- Network: **Ethernet only. Do not set Wi-Fi in Imager** (leave the Wi-Fi fields empty).
+**Laptop**: open Inkpot 0.8 (or newer) and set up the card in **Inscribe**:
+
+- **Settings:** pick the **Build card** setup. The first time, use **Edit setups…**: Inkpot offers a ready-made
+  Build card (host name `pilnk-build`, user `pilnk`, SSH on, Ethernet only). Type a temporary password twice
+  (you will never reuse it), then **Save setup**.
+- Network: **Ethernet only. Do not set Wi-Fi in the setup.**
   The build card must never join your Wi-Fi: NetworkManager would record your access point
   (`seen-bssids`), and sterilise can only delete what it knows to look for.
+- Choose the Trixie `.img.xz`. The line under **Settings:** should say **Settings can be added.**
+- Tick the card and Inscribe. The confirm dialog shows the card with `→ pilnk-build`.
 
-**If Imager did not apply the settings** (seen with Imager 1.9.6 on Trixie: the card boots as
-`raspberrypi`/`pilnk-xxxx` with no SSH), set them by hand before the first boot. Leave the card in the
-laptop, open its `bootfs` partition in the file manager (that mounts it), then:
+Expect: the card's row reads **✓ written, verified, settings added (pilnk-build)**. Inkpot reads the settings
+back from the card before it says so. It keeps only the password's hash, in `user-data`; sterilise deletes
+`user-data` and the cloud-init state later.
 
-```
-[ -d ~/pilnk-main ] || git clone https://github.com/slingb1ade/PiLNK.git ~/pilnk-main
-git -C ~/pilnk-main pull --ff-only
-bash ~/pilnk-main/image/write-build-userdata.sh /media/$USER/bootfs
-```
-
-The first two lines keep a clone of `main` on the laptop (section 7 uses the same one).
-The script types nothing secret on screen: it asks for the temporary password twice and writes only its hash
-into `user-data`. It refuses, and changes nothing, if `user-data` already holds real settings or
-`network-config` has Wi-Fi in it. Sterilise deletes `user-data` and the cloud-init state later.
-
-Expect: `OK: now unmount, put the card in the Pi4, ...` and `passwd line present: 1`.
+If the row says **settings NOT added**, the card is written but has no settings: open **Card settings**, pick
+**Build card**, tick the card and **Apply settings**. Expect **✓ settings added (pilnk-build)**.
 Eject the card.
 
 Put the card in the Pi4, plug in the network cable, and power on.
 
 Expect: `ssh pilnk@pilnk-build.local` asks for the temporary password and logs in.
+
+If ssh stops with `REMOTE HOST IDENTIFICATION HAS CHANGED`, that is this new card's new keys under the old
+name, not an attack. **Laptop**: forget the old keys, then ssh again and answer `yes`:
+
+```
+ssh-keygen -f ~/.ssh/known_hosts -R pilnk-build.local
+```
 
 ## 2. Clone PiLNK
 
@@ -164,7 +165,7 @@ Expect: either the Pi is off, or you have `pilnk-sterilise-failed.txt` telling y
 
 ## 6. Save the image
 
-**Laptop**: put the card in the laptop, open Inkpot v0.6, choose "Save to image", pick the card,
+**Laptop**: put the card in the laptop, open Inkpot 0.8, choose "Save to image", pick the card,
 leave Shrink and Compress on, save it as `~/pilnk-images/pilnk-sterile.img` (make the folder first: `mkdir -p ~/pilnk-images`;
 the disk needs room for the full card size). Type the name ending in `.img`: with Compress on, Inkpot adds `.xz` itself.
 In the save dialog, click through to the `pilnk-images` folder and type only the file name: Inkpot runs as root, so a typed `~/`
@@ -183,7 +184,7 @@ xz -dk pilnk-sterile.img.xz
 
 Expect: `pilnk-sterile.img` appears next to it.
 
-The verifier runs from the laptop's clone of `main` (the one section 1 uses). **Laptop**: bring it up to date:
+The verifier runs from a clone of `main` on the laptop. **Laptop**: make it, or bring it up to date:
 
 ```
 [ -d ~/pilnk-main ] || git clone https://github.com/slingb1ade/PiLNK.git ~/pilnk-main
