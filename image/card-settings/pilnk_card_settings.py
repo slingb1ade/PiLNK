@@ -396,3 +396,370 @@ def parse(docs, zoneinfo_dir="/usr/share/zoneinfo"):
     s.wifi = _parse_wifi(nc.get("network"), docs.get("network-config-text"), docs.get("cmdline"),
                          problems, skipped)
     return s, skipped, problems
+
+
+# ---------------------------------------------------------------- applying
+# Every apply_* returns a row (setting, "applied" | "skipped" | "failed", reason).
+# Reasons are fixed text: never tool output, never a value from the card except the
+# owner's own user name and the Wi-Fi country.
+CON_NAME = "pilnk-owner-wifi"
+CON_UUID = "6f0c6f1e-5a1c-5d3e-9b0a-8c1d2e3f4a5b"   # fixed, so a re-run replaces the same profile
+OWNER_GROUPS = ("sudo", "adm", "dialout", "plugdev", "netdev", "video", "users", "input", "gpio")
+SSHD_DROPIN = "etc/ssh/sshd_config.d/10-pilnk-owner.conf"
+CARD_HOSTNAME = "var/lib/pilnk/card-hostname"
+REPORT_BOOT = "pilnk-card-settings.txt"
+REPORT_LOG = "var/log/pilnk-card-settings.log"
+SEED_FILES = ("user-data", "network-config", "meta-data")
+
+
+def _p(root, rel):
+    return os.path.join(root or "/", rel)
+
+
+def _call(run, argv, stdin=None):
+    """One tool call; stdin carries any secret. Returns True when it exited 0."""
+    kw = {"capture_output": True, "text": True, "timeout": 60}
+    if stdin is not None:
+        kw["input"] = stdin
+    try:
+        r = run(argv, **kw)
+    except Exception:  # noqa: BLE001 - a missing tool is a failed step, not a crash
+        return False
+    return getattr(r, "returncode", 1) == 0
+
+
+def _write(path, text, mode):
+    """Write via a temp file in the same directory, created with its final mode, then rename."""
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, ".%s.tmp" % os.path.basename(path))
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def _kf_escape(s):
+    """GKeyFile string escape: backslash, every space (so leading/trailing ones survive), controls."""
+    return (s.replace("\\", "\\\\").replace(" ", "\\s").replace("\n", "\\n")
+            .replace("\t", "\\t").replace("\r", "\\r"))
+
+
+def _kf_ssid(ssid):
+    try:
+        text = ssid.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    if (text is None or ";" in text or text != text.strip() or "\\" in text
+            or any(ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 for c in text)):
+        return "".join("%d;" % b for b in ssid)
+    return _kf_escape(text)
+
+
+def keyfile_text(w):
+    lines = ["[connection]", "id=" + CON_NAME, "uuid=" + CON_UUID, "type=wifi", "interface-name=wlan0",
+             "autoconnect=true", "autoconnect-priority=10", "", "[wifi]", "mode=infrastructure",
+             "ssid=" + _kf_ssid(w.ssid)]
+    if w.hidden:
+        lines.append("hidden=true")
+    if w.kind != "open":
+        lines += ["", "[wifi-security]", "key-mgmt=wpa-psk", "psk=" + _kf_escape(w.secret)]
+    lines += ["", "[ipv4]", "method=auto", "", "[ipv6]", "method=auto", ""]
+    return "\n".join(lines)
+
+
+def apply_wifi(w, root, run):
+    detail = []
+    if w.country:
+        _call(run, ["rfkill", "unblock", "wifi"])
+        if _call(run, ["raspi-config", "nonint", "do_wifi_country", w.country]):
+            detail.append("country " + w.country)
+        else:
+            detail.append("country not set")
+    else:
+        _call(run, ["rfkill", "unblock", "wifi"])
+    path = _p(root, "etc/NetworkManager/system-connections/%s.nmconnection" % CON_NAME)
+    try:
+        _write(path, keyfile_text(w), 0o600)
+    except OSError:
+        return ("wifi", "failed", "could not save the network")
+    if not _call(run, ["nmcli", "connection", "load", path]):
+        return ("wifi", "failed", "NetworkManager did not load the network")
+    return ("wifi", "applied", ", ".join(["network saved"] + detail))
+
+
+def apply_hostname(h, root, run):
+    if not HOST_RE.match(h or ""):
+        return ("hostname", "skipped", "not a valid name")
+    ok_set = _call(run, ["hostnamectl", "set-hostname", h])
+    try:
+        if not ok_set:
+            _write(_p(root, "etc/hostname"), h + "\n", 0o644)
+        hosts_path = _p(root, "etc/hosts")
+        try:
+            with open(hosts_path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except FileNotFoundError:
+            lines = []
+        out, done = [], False
+        for line in lines:
+            if line.startswith("127.0.1.1"):
+                if not done:
+                    out.append("127.0.1.1\t" + h)
+                    done = True
+                continue
+            out.append(line)
+        if not done:
+            out.append("127.0.1.1\t" + h)
+        _write(hosts_path, "\n".join(out) + "\n", 0o644)
+        _write(_p(root, CARD_HOSTNAME), h + "\n", 0o644)
+    except OSError:
+        return ("hostname", "failed", "could not write the name")
+    _call(run, ["systemctl", "--no-block", "try-restart", "avahi-daemon"])
+    return ("hostname", "applied", h)
+
+
+def _passwd_entry(root, name):
+    try:
+        with open(_p(root, "etc/passwd"), encoding="utf-8") as f:
+            for line in f:
+                parts = line.rstrip("\n").split(":")
+                if len(parts) >= 7 and parts[0] == name:
+                    return parts
+    except OSError:
+        pass
+    return None
+
+
+def _groups(root):
+    try:
+        with open(_p(root, "etc/group"), encoding="utf-8") as f:
+            have = {line.split(":", 1)[0] for line in f if ":" in line}
+    except OSError:
+        have = set()
+    return [g for g in OWNER_GROUPS if g in have]
+
+
+def apply_user(u, root, run):
+    """(row, user_ok). user_ok: the user exists and has a password or a key to log in with."""
+    name = u.name
+    if name in REFUSED_USERS:
+        return ("user", "skipped", "%s is a system account" % name), False
+    has_pw = bool(u.pw_hash or u.pw_plain)
+    if not has_pw and not u.keys:
+        return ("user", "skipped", "%s has no password and no SSH key, so could never log in" % name), False
+    ent = _passwd_entry(root, name)
+    if ent is not None and name != "pilnk":
+        try:
+            uid = int(ent[2])
+        except ValueError:
+            uid = 0
+        if uid < 1000 or ent[6].endswith("nologin") or ent[6].endswith("/false"):
+            return ("user", "skipped", "%s is a system account" % name), False
+    created = False
+    if ent is None:
+        if not _call(run, ["useradd", "-m", "-s", "/bin/bash", name]):
+            return ("user", "failed", "could not create %s" % name), False
+        created = True
+        ent = _passwd_entry(root, name) or [name, "x", "", "", "", "/home/" + name, "/bin/bash"]
+    groups = _groups(root)
+    if groups:
+        _call(run, ["usermod", "-aG", ",".join(groups), name])
+    detail, failed = [], []
+    if u.pw_hash:
+        (detail if _call(run, ["chpasswd", "-e"], "%s:%s\n" % (name, u.pw_hash)) else failed).append("password")
+    elif u.pw_plain:
+        (detail if _call(run, ["chpasswd"], "%s:%s\n" % (name, u.pw_plain)) else failed).append("password")
+    if u.keys:
+        home = _p(root, ent[5].lstrip("/") or "home/" + name)
+        sshdir = os.path.join(home, ".ssh")
+        try:
+            if os.path.islink(home) or os.path.islink(sshdir):
+                raise OSError("link")
+            os.makedirs(sshdir, mode=0o700, exist_ok=True)
+            os.chmod(sshdir, 0o700)
+            _write(os.path.join(sshdir, "authorized_keys"), "\n".join(u.keys) + "\n", 0o600)
+            _call(run, ["chown", "-R", name + ":", sshdir])
+            detail.append("%d key%s" % (len(u.keys), "" if len(u.keys) == 1 else "s"))
+        except OSError:
+            failed.append("SSH keys")
+    sudo_file = _p(root, "etc/sudoers.d/010_%s-nopasswd" % name)
+    if u.sudo == "nopasswd":
+        d = os.path.dirname(sudo_file)
+        tmp = os.path.join(d, ".010_%s.tmp" % name)
+        try:
+            _write(tmp, "%s ALL=(ALL) NOPASSWD:ALL\n" % name, 0o440)
+            if _call(run, ["visudo", "-cf", tmp]):
+                os.replace(tmp, sudo_file)
+                detail.append("sudo without password")
+            else:
+                os.unlink(tmp)
+                failed.append("sudo rule")
+        except OSError:
+            failed.append("sudo rule")
+    elif u.sudo == "password":
+        if os.path.lexists(sudo_file):
+            try:
+                os.unlink(sudo_file)
+            except OSError:
+                failed.append("sudo rule")
+        detail.append("sudo with password")
+    user_ok = (has_pw and "password" not in failed) or (bool(u.keys) and "SSH keys" not in failed)
+    what = "%s%s" % (name, " (new)" if created else "")
+    if detail:
+        what += ": " + ", ".join(detail)
+    if failed:
+        return ("user", "failed", what + "; not set: " + ", ".join(failed)), user_ok
+    return ("user", "applied", what), user_ok
+
+
+def apply_ssh(s, user_ok, root, run, first_boot):
+    if s.ssh_off:
+        return ("ssh", "skipped", "the card says enable_ssh: false")
+    if not s.ssh_request:
+        return ("ssh", "skipped", "not asked for")
+    if not user_ok:
+        return ("ssh", "skipped", "no user who could log in")
+    detail = "keys and password" if s.ssh_pwauth is None else ("password allowed" if s.ssh_pwauth else "keys only")
+    if s.ssh_pwauth is not None:
+        text = ("PasswordAuthentication yes\n" if s.ssh_pwauth else
+                "PasswordAuthentication no\nKbdInteractiveAuthentication no\n")
+        try:
+            _write(_p(root, SSHD_DROPIN), "# Written by pilnk-card-settings from the card.\n" + text, 0o644)
+        except OSError:
+            return ("ssh", "failed", "could not write the SSH setting")
+    if first_boot:
+        ok = _call(run, ["systemctl", "enable", "ssh"])
+    else:
+        ok = _call(run, ["systemctl", "enable", "--now", "ssh"])
+        if ok:
+            _call(run, ["systemctl", "try-reload-or-restart", "ssh"])
+    if not ok:
+        return ("ssh", "failed", "could not turn SSH on")
+    return ("ssh", "applied", detail + (" (starts once first boot has made its keys)" if first_boot else ""))
+
+
+def apply_timezone(tz, run):
+    if _call(run, ["timedatectl", "set-timezone", tz]):
+        return ("time zone", "applied", tz)
+    return ("time zone", "failed", "timedatectl refused it")
+
+
+def apply(s, root, run, first_boot):
+    rows = []
+    steps = [("wifi", lambda: apply_wifi(s.wifi, root, run) if s.wifi else None),
+             ("hostname", lambda: apply_hostname(s.hostname, root, run) if s.hostname else None)]
+    for name, fn in steps:
+        try:
+            r = fn()
+        except Exception:  # noqa: BLE001
+            r = (name, "failed", "unexpected error")
+        if r:
+            rows.append(r)
+    user_ok = False
+    if s.user is not None:
+        try:
+            r, user_ok = apply_user(s.user, root, run)
+        except Exception:  # noqa: BLE001
+            r = ("user", "failed", "unexpected error")
+        rows.append(r)
+    try:
+        r = apply_ssh(s, user_ok, root, run, first_boot)
+    except Exception:  # noqa: BLE001
+        r = ("ssh", "failed", "unexpected error")
+    if r[1] != "skipped" or s.ssh_request or s.ssh_off:
+        rows.append(r)
+    if s.timezone:
+        try:
+            rows.append(apply_timezone(s.timezone, run))
+        except Exception:  # noqa: BLE001
+            rows.append(("time zone", "failed", "unexpected error"))
+    return rows
+
+
+def cleanup(boot_dir):
+    """Zero, remove and sync the settings files. True when none is left."""
+    gone = True
+    for n in SEED_FILES:
+        p = os.path.join(boot_dir, n)
+        try:
+            if os.path.islink(p):
+                os.unlink(p)
+                continue
+            if not os.path.exists(p):
+                continue
+            size = os.path.getsize(p)
+            fd = os.open(p, os.O_WRONLY | os.O_NOFOLLOW)
+            try:
+                os.write(fd, b"\0" * size)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.unlink(p)
+        except OSError:
+            gone = False
+    try:
+        os.sync()
+    except OSError:
+        pass
+    return gone
+
+
+def report_text(rows, skipped, problems, removed, now):
+    def fmt(status):
+        items = ["%s (%s)" % (n, why) if why else n for n, st, why in rows if st == status]
+        return ", ".join(items) if items else "—"
+    skip = [x for x in [fmt("skipped")] if x != "—"] + ["%s (not supported)" % k for k in skipped]
+    out = ["PiLNK card settings — %s" % now.strftime("%Y-%m-%d %H:%M UTC"),
+           "applied: " + fmt("applied"),
+           "skipped: " + (", ".join(skip) if skip else "—"),
+           "failed: " + fmt("failed")]
+    for p in problems:
+        out.append("note: " + p)
+    out.append("settings files removed from this card" if removed
+               else "settings files NOT removed from this card (remove user-data and network-config by hand)")
+    return "\n".join(out) + "\n"
+
+
+def _real_run(argv, **kw):
+    import subprocess
+    return subprocess.run(argv, **kw)
+
+
+def main(boot_dir=BOOT, root="", run=None, now=None, zoneinfo_dir="/usr/share/zoneinfo"):
+    import datetime
+    run = run or _real_run
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if not any(os.path.lexists(os.path.join(boot_dir, n)) for n in ("user-data", "network-config")):
+        return 0
+    docs, problems = read_files(boot_dir)
+    s, skipped, p2 = parse(docs, zoneinfo_dir=zoneinfo_dir)
+    problems += p2
+    first_boot = not any(n.startswith("ssh_host_") for n in _listdir(_p(root, "etc/ssh")))
+    rows = apply(s, root, run, first_boot)
+    removed = cleanup(boot_dir)
+    text = report_text(rows, skipped, problems, removed, now)
+    for path, mode in ((os.path.join(boot_dir, REPORT_BOOT), "w"), (_p(root, REPORT_LOG), "a")):
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, mode, encoding="utf-8") as f:
+                f.write(text)
+        except OSError:
+            pass
+    return 0
+
+
+def _listdir(d):
+    try:
+        return os.listdir(d)
+    except OSError:
+        return []
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
