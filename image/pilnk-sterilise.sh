@@ -517,12 +517,14 @@ if [ -d "$R/etc/udev/rules.d" ]; then
 fi
 say "cleared: readsb --device, pilnkradio serial, pinned udev rules"
 remove_paths "first-boot markers and log" "$R/var/lib/pilnk-firstboot" "$R/var/log/pilnk-firstboot.log"
+remove_paths "card settings leftovers" "$R/var/lib/pilnk/card-hostname" "$R/var/log/pilnk-card-settings.log" \
+  "$B/pilnk-card-settings.txt"
 
 # -- Arm first boot ------------------------------------------------------
 # readsb ships disabled: an unpinned readsb would grab a dongle at first boot.
-unit_enable pilnk-firstboot.service pilnk-wifi-setup.service
+unit_enable pilnk-firstboot.service pilnk-wifi-setup.service pilnk-card-settings.service
 unit_disable pilnk.service readsb.service pilnkradio.service
-say "armed: first boot (pilnk-firstboot + pilnk-wifi-setup enabled; pilnk + readsb disabled)"
+say "armed: first boot (pilnk-firstboot + pilnk-wifi-setup + pilnk-card-settings enabled; pilnk + readsb disabled)"
 
 # -- Logs last, so nothing above leaves new ones behind -------------------
 if [ "$REAL" = 1 ]; then

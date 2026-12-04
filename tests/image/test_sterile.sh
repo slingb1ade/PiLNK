@@ -38,9 +38,11 @@ make_clean() {
   cp "$TEMPLATE" "$D/config.json"
   ln -s /etc/systemd/system/pilnk-firstboot.service "$W/pilnk-firstboot.service"
   ln -s /etc/systemd/system/pilnk-wifi-setup.service "$W/pilnk-wifi-setup.service"
+  ln -s /etc/systemd/system/pilnk-card-settings.service "$W/pilnk-card-settings.service"
   # the unit files the enable links point at (pilnk-image-build.sh installs them)
   printf '[Unit]\n' > "$R/etc/systemd/system/pilnk-firstboot.service"
   printf '[Unit]\n' > "$R/etc/systemd/system/pilnk-wifi-setup.service"
+  printf '[Unit]\n' > "$R/etc/systemd/system/pilnk-card-settings.service"
   # the mark sterilise writes after its final check passes (13 Nov, run 4)
   printf 'pilnk-sterilise finished: its final check found 0 problems\n' > "$B/pilnk-sterile.ok"
 }
@@ -98,6 +100,10 @@ udev-rule|: > "$R/etc/udev/rules.d/99-pilnk-v4.rules"
 udev-rule|printf 'ATTRS{serial}=="0001", SYMLINK+="x"\n' > "$R/etc/udev/rules.d/60-x.rules"
 firstboot-enabled|rm -f "$W/pilnk-firstboot.service"
 wifi-setup-enabled|rm -f "$W/pilnk-wifi-setup.service"
+card-settings-enabled|rm -f "$W/pilnk-card-settings.service"
+card-settings-leftovers|mkdir -p "$R/var/lib/pilnk"; echo mypi > "$R/var/lib/pilnk/card-hostname"
+card-settings-leftovers|echo x > "$R/var/log/pilnk-card-settings.log"
+card-settings-leftovers|echo x > "$B/pilnk-card-settings.txt"
 pilnk-enabled|ln -sfn /etc/systemd/system/pilnk.service "$W/pilnk.service"
 readsb-enabled|ln -sfn /lib/systemd/system/readsb.service "$W/readsb.service"
 firstboot-markers|mkdir -p "$R/var/lib/pilnk-firstboot"; : > "$R/var/lib/pilnk-firstboot/identity"
@@ -173,6 +179,7 @@ ok "sterilise with --no-poweroff does not power off" "! grep -q '^poweroff' '$CA
 ok "sterilise on a fake root touches no host command" \
    "! grep -qE '^(systemctl|passwd|journalctl|cloud-init|apt-get|hostnamectl|mount|losetup|udevadm|nmcli|systemd-run|loginctl|swapoff) ' '$CALLS'"
 W="$DIRTY/etc/systemd/system/multi-user.target.wants"
+ok "arm: card settings enabled" "[ -L '$W/pilnk-card-settings.service' ]"
 ok "arm: firstboot + wifi-setup enabled, pilnk + readsb not" \
    "[ -L '$W/pilnk-firstboot.service' ] && [ -L '$W/pilnk-wifi-setup.service' ] && [ ! -e '$W/pilnk.service' ] && [ ! -L '$W/pilnk.service' ] && [ ! -L '$W/readsb.service' ]"
 ok "machine-id is empty but present" "[ -f '$DIRTY/etc/machine-id' ] && [ ! -s '$DIRTY/etc/machine-id' ]"
@@ -892,7 +899,7 @@ OUTVC1=$(bash "$VER" --root "$C1" --boot "$C1/boot/firmware" --raw "$EMPTYRAW" 2
 ok "C1: the laptop verifier passes a --device-type-only readsb default" "[ '$RCVC1' = 0 ] && ! grep -q readsb-device <<< \"\$OUTVC1\""
 
 # M8: an enable link whose unit file is missing (build step 2/2 skipped) fails
-for u in pilnk-firstboot.service pilnk-wifi-setup.service; do
+for u in pilnk-firstboot.service pilnk-wifi-setup.service pilnk-card-settings.service; do
   M8R="$ROOT/m8-$u"; make_clean "$M8R"; rm -f "$M8R/etc/systemd/system/$u"
   run_check "$M8R"
   ok "M8: $u enabled but its unit file is missing -> FAIL unit-file-missing" \

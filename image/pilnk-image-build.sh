@@ -92,7 +92,8 @@ echo "== 2/2 first-boot and Wi-Fi setup files, from root's signed copy (units st
 sudo install -D -m 755 "$CUR/image/firstboot/pilnk-firstboot.sh" "$R/usr/local/sbin/pilnk-firstboot" || die "install failed: pilnk-firstboot"
 sudo install -D -m 644 "$CUR/image/wifi-setup/pilnk_wifi_setup.py" "$R/usr/local/lib/pilnk/pilnk_wifi_setup.py" || die "install failed: pilnk_wifi_setup.py"
 sudo install -D -m 644 "$CUR/image/wifi-setup/dnsmasq-captive.conf" "$R/usr/local/lib/pilnk/dnsmasq-captive.conf" || die "install failed: dnsmasq-captive.conf"
-for u in firstboot/pilnk-firstboot.service wifi-setup/pilnk-wifi-setup.service; do
+sudo install -D -m 644 "$CUR/image/card-settings/pilnk_card_settings.py" "$R/usr/local/lib/pilnk/pilnk_card_settings.py" || die "install failed: pilnk_card_settings.py"
+for u in firstboot/pilnk-firstboot.service wifi-setup/pilnk-wifi-setup.service card-settings/pilnk-card-settings.service; do
   sudo install -D -m 644 "$CUR/image/$u" "$R/etc/systemd/system/$(basename "$u")" || die "install failed: $u"
 done
 sudo systemctl daemon-reload || die "systemctl daemon-reload failed"

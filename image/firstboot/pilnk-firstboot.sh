@@ -106,8 +106,17 @@ stage_identity() {
   grow_root
   rm -f "$R"/etc/ssh/ssh_host_*
   ssh-keygen -A || { log "identity: ssh-keygen failed"; return 1; }
-  suf=$(host_suffix) || { log "identity: no serial and no machine-id"; return 1; }
-  host="pilnk-$suf"
+  # #816: the owner's card settings may have chosen a name (pilnk-card-settings
+  # records it); a single valid name is kept, anything else falls back.
+  host=""
+  if [ -f "$R/var/lib/pilnk/card-hostname" ] && [ "$(wc -l < "$R/var/lib/pilnk/card-hostname")" -le 1 ]; then
+    host=$(head -n1 "$R/var/lib/pilnk/card-hostname" 2>/dev/null)
+    [[ $host =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || host=""
+  fi
+  if [ -z "$host" ]; then
+    suf=$(host_suffix) || { log "identity: no serial and no machine-id"; return 1; }
+    host="pilnk-$suf"
+  fi
   if ! hostnamectl set-hostname "$host"; then
     log "identity: hostnamectl failed; writing /etc/hostname directly"
     printf '%s\n' "$host" > "$R/etc/hostname" || { log "identity: cannot write /etc/hostname"; return 1; }
@@ -120,6 +129,10 @@ stage_identity() {
   fi
   # avahi read the old name when it started; make it advertise the new one
   systemctl --no-block try-restart avahi-daemon || log "identity: avahi restart failed"
+  # #816: the card asked for SSH; it waited for these host keys before starting
+  if systemctl is-enabled --quiet ssh 2>/dev/null; then
+    systemctl --no-block start ssh || log "identity: ssh start failed"
+  fi
   log "identity: hostname $host"
 }
 

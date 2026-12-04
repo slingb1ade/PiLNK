@@ -1,0 +1,15 @@
+[Unit]
+Description=PiLNK owner card settings (Wi-Fi, user, SSH) from the boot partition
+After=local-fs.target NetworkManager.service
+Wants=NetworkManager.service
+Before=pilnk-firstboot.service pilnk-wifi-setup.service
+ConditionPathExists=|/boot/firmware/user-data
+ConditionPathExists=|/boot/firmware/network-config
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/pilnk/pilnk_card_settings.py
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

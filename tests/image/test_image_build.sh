@@ -117,6 +117,8 @@ ok "dnsmasq drop-in from root's signed copy (not the build clone)" "cmp -s '$L/d
 U="$PILNK_ROOT/etc/systemd/system"
 ok "firstboot unit installed" "cmp -s '$U/pilnk-firstboot.service' '$CUR/image/firstboot/pilnk-firstboot.service'"
 ok "wifi-setup unit installed" "cmp -s '$U/pilnk-wifi-setup.service' '$CUR/image/wifi-setup/pilnk-wifi-setup.service'"
+ok "card settings module from root's signed copy" "cmp -s '$L/pilnk_card_settings.py' '$CUR/image/card-settings/pilnk_card_settings.py' && [ \"\$(/usr/bin/stat -c %a '$L/pilnk_card_settings.py')\" = 644 ]"
+ok "card settings unit installed" "cmp -s '$U/pilnk-card-settings.service' '$CUR/image/card-settings/pilnk-card-settings.service'"
 ok "img_hold: set before install.sh, kept after the build" "grep -qx 'install.sh PILNK_IMAGE=1 held' '$CALLS' && [ -f '$PILNK_ROOT/var/lib/pilnk/state/image-hold' ]"
 ok "img_root_copy_prefilled: root re-syncs after the first-boot files land" "grep -qx 'rootsync held' '$CALLS'"
 ok "img_root_copy_prefilled: app clone at the signed commit" "[ \"\$(git -C '$PILNK_ROOT/home/pilnk-svc/pilnk' rev-parse HEAD)\" = \"\$(git -C '$CLONE' rev-parse HEAD)\" ]"

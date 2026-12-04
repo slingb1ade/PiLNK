@@ -398,3 +398,23 @@ ok "fb_svc: default app folder is pilnk-svc's" 'called "update-home=$ROOT/home/p
 # an older image (no hold): nothing new happens
 setup; run
 ok "fb_no_hold: no extra root sync" '! called "pilnk-rootsync"'
+
+# --- #816 card settings: identity keeps the owner's hostname, starts ssh if the card enabled it ---
+cs_setup() { setup; mkdir -p "$ROOT/var/lib/pilnk"
+  fakebin systemctl 'case "$1" in is-enabled) [ -e "$ROOT/.ssh_on" ];; is-active) grep -qx "${@: -1}" "$ROOT/.active" 2>/dev/null;; esac'; }
+cs_setup; echo mypi > "$ROOT/var/lib/pilnk/card-hostname"; run
+ok "card hostname: set-hostname mypi, not pilnk-7f3a" 'called "set-hostname mypi" && ! called "set-hostname pilnk-7f3a"'
+ok "card hostname: hosts line"   'grep -q "^127.0.1.1[[:space:]]mypi$" "$ROOT/etc/hosts"'
+for bad in "bad name" "-lead" "trail-" "$(printf 'a%.0s' $(seq 64))" ""; do
+  cs_setup; printf '%s\n' "$bad" > "$ROOT/var/lib/pilnk/card-hostname"; run
+  ok "card hostname '${bad:0:12}': invalid -> pilnk-7f3a" 'called "set-hostname pilnk-7f3a"'
+done
+cs_setup; printf 'mypi\nother\n' > "$ROOT/var/lib/pilnk/card-hostname"; run
+ok "card hostname: two lines -> pilnk-7f3a" 'called "set-hostname pilnk-7f3a"'
+cs_setup; run
+ok "no card-hostname file -> pilnk-7f3a" 'called "set-hostname pilnk-7f3a"'
+ok "ssh not enabled -> not started" '! called "systemctl --no-block start ssh"'
+cs_setup; : > "$ROOT/.ssh_on"; run
+ok "ssh enabled by the card -> started after the new host keys" 'before ssh-keygen "systemctl --no-block start ssh"'
+cs_setup; : > "$ROOT/.ssh_on"; fakebin ssh-keygen 'exit 1'; run
+ok "ssh-keygen fails -> ssh not started" '! called "systemctl --no-block start ssh"'

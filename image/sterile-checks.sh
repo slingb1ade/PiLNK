@@ -204,6 +204,8 @@ sterile_check() {
   _sc_absent firstboot-log "$R/var/log/pilnk-firstboot.log"
   _sc_absent wifi-setup-log "$R/var/log/pilnk-wifi-setup.log"
   _sc_absent wifi-setup-log "$R/var/log/pilnk-wifi-setup.log.1"
+  _sc_absent card-settings-leftovers "$R/var/lib/pilnk/card-hostname" "$R/var/log/pilnk-card-settings.log" \
+    "$B/pilnk-card-settings.txt"
 
   # -- receiver
   # a pin is --device N / --device=N; wiedehopf's stock --device-type is not one
@@ -223,7 +225,9 @@ sterile_check() {
   _sc_enabled "$R" pilnk-firstboot.service || _sc_fail firstboot-enabled "$W/pilnk-firstboot.service"
   _sc_enabled "$R" pilnk-wifi-setup.service || _sc_fail wifi-setup-enabled "$W/pilnk-wifi-setup.service"
   _sc_unit_files "$R" pilnk-firstboot.service
+  _sc_enabled "$R" pilnk-card-settings.service || _sc_fail card-settings-enabled "$W/pilnk-card-settings.service"
   _sc_unit_files "$R" pilnk-wifi-setup.service
+  _sc_unit_files "$R" pilnk-card-settings.service
   while IFS= read -r f; do _sc_fail pilnk-enabled "$f"; done < <(_sc_wants "$R" pilnk.service)
   while IFS= read -r f; do _sc_fail readsb-enabled "$f"; done < <(_sc_wants "$R" readsb.service)
   # the ATC engine has no config until first boot writes it; enabled it would crash-loop
