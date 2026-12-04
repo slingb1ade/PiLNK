@@ -1,0 +1,25 @@
+#cloud-config
+hostname: "mypi"
+manage_etc_hosts: true
+packages:
+- avahi-daemon
+apt:
+  preserve_sources_list: true
+  conf: |
+    Acquire {
+      Check-Date "false";
+    };
+timezone: "Europe/London"
+keyboard:
+  model: pc105
+  layout: "gb"
+user:
+  name: "aj"
+  shell: /bin/bash
+  lock_passwd: false
+  passwd: "$6$fakesalt$FAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASH0"
+  sudo: ALL=(ALL) NOPASSWD:ALL
+ssh_pwauth: true
+runcmd:
+  - [ systemctl, enable, --now, ssh ]
+  - [ sh, -c, "echo 'aj ALL=(ALL) NOPASSWD:ALL' >'/etc/sudoers.d/010_aj-nopasswd'" ]

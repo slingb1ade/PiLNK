@@ -1,0 +1,17 @@
+#cloud-config
+# Written by Inkpot. Holds a password hash; it stays on the card, so keep the card private.
+hostname: "mypi"
+manage_etc_hosts: true
+timezone: "Pacific/Auckland"
+users:
+  - name: "aj"
+    groups: [adm, dialout, sudo, audio, video, plugdev, users, netdev, input, gpio, spi, i2c, render]
+    shell: /bin/bash
+    lock_passwd: false
+    passwd: "$6$fakesalt$FAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASHFAKEHASH0"
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE aj@laptop"]
+ssh_pwauth: false
+enable_ssh: true
+runcmd:
+  - [systemctl, enable, --now, ssh]

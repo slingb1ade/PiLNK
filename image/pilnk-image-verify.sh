@@ -18,7 +18,7 @@
 #   privkey    an OpenSSH key body, or a PEM private-key header followed by a
 #              base64 body, also after Proc-Type/DEK-Info headers (an encrypted
 #              key); a bare header, as in the ssh binaries, is not a hit
-#   psk        a NetworkManager / wpa_supplicant psk= line (at a line start)
+#   psk        a NetworkManager / wpa_supplicant line, at a line start, of psk=
 #              whose value, quotes aside, is 8-63 printable characters (spaces,
 #              $, %, " included) or a 64-hex key -- but not a format string
 #              (psk=%s, psk=%.*s ...) or a shell variable (psk=$VAR, ${VAR})
