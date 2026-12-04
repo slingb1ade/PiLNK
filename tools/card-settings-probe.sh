@@ -23,7 +23,7 @@ for n in psk hex open byte; do
     ok "keyfile load $n ($(nmcli -g 802-11-wireless.ssid,802-11-wireless.hidden connection show pilnk-probe-$n | tr '\n' ' '))"
   else no "keyfile load $n"; fi
 done
-[ "$(nmcli -s -g 802-11-wireless-security.psk connection show pilnk-probe-psk)" = ' probe"pass\word$x' ] && ok "psk escapes read back exact" || no "psk escapes differ"
+[ "$(nmcli -s -e no -g 802-11-wireless-security.psk connection show pilnk-probe-psk)" = ' probe"pass\word$x' ] && ok "psk escapes read back exact" || no "psk escapes differ"
 for n in psk hex open byte; do nmcli connection delete "pilnk-probe-$n" >/dev/null 2>&1; rm -f "$D/pilnk-probe-$n.nmconnection"; done
 nmcli -t -f NAME connection show | grep -q pilnk-probe && no "cleanup left a profile" || ok "cleanup"
 rm -f /tmp/p.$$
