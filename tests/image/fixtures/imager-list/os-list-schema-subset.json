@@ -1,0 +1,28 @@
+{
+  "$comment": "Subset of rpi-imager doc/json-schema/os-list-schema.json (main, fetched 3 Dec 2026): the OS entry form only.",
+  "$schema": "http://json-schema.org/draft-07/schema",
+  "type": "object",
+  "required": ["os_list"],
+  "additionalProperties": false,
+  "properties": {
+    "imager": {"type": "object"},
+    "os_list": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "description", "icon", "url", "extract_size", "extract_sha256",
+                     "image_download_size", "release_date", "devices"],
+        "properties": {
+          "name": {"type": "string"}, "description": {"type": "string"}, "icon": {"type": "string"},
+          "url": {"type": "string"}, "extract_size": {"type": "integer"}, "extract_sha256": {"type": "string"},
+          "image_download_size": {"type": "integer"}, "release_date": {"type": "string"},
+          "init_format": {"type": "string", "enum": ["", "systemd", "cloudinit", "cloudinit-rpi", "rpi-preseed", "none"]},
+          "devices": {"type": "array"}, "website": {"type": "string"}, "architecture": {"type": "string"},
+          "capabilities": {"type": "array", "items": {"type": "string",
+            "enum": ["rpi_connect", "secure_boot", "passwordless_sudo", "i2c", "spi", "onewire", "serial", "usb_otg"]}}
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

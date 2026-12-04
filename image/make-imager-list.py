@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Build Raspberry Pi Imager's OS list for a PiLNK OS release (#816).
+
+    python3 make-imager-list.py pilnk-os.json PiLNK-OS-<version>.img.xz os_list.json
+
+pilnk-os.json is the file published at https://pilnk.io/pilnk-os.json for this release.
+The .img.xz must be the very file on the GitHub Release (its size and sha256 are checked
+against pilnk-os.json). The image is decompressed once, streaming, to get the size and
+sha256 Imager checks after writing. Nothing is written unless every check passes.
+"""
+import hashlib
+import json
+import lzma
+import os
+import sys
+
+BOARD_TAGS = {"Raspberry Pi 4": "pi4-64bit", "Raspberry Pi 5": "pi5-64bit"}
+ICON = "https://pilnk.io/logo.png"
+WEBSITE = "https://pilnk.io/download"
+CHUNK = 1 << 20
+
+
+class ListError(Exception):
+    pass
+
+
+def build_entry(pilnk_os, extract_size, extract_sha256):
+    boards = pilnk_os.get("boards") or []
+    unknown = [b for b in boards if b not in BOARD_TAGS]
+    if unknown or not boards:
+        raise ListError("unknown or missing board in pilnk-os.json: %s" % (unknown or "none"))
+    img = pilnk_os["image"]
+    return {
+        "name": "PiLNK OS",
+        "description": "PiLNK OS %s: an aircraft tracking and air band radio node, ready to run."
+                       % pilnk_os["version"],
+        "icon": ICON,
+        "url": img["url"],
+        "extract_size": int(extract_size),
+        "extract_sha256": extract_sha256,
+        "image_download_size": int(img["size_bytes"]),
+        "image_download_sha256": img["sha256"],
+        "release_date": pilnk_os["date"],
+        "devices": [BOARD_TAGS[b] for b in boards],
+        "init_format": "cloudinit-rpi",
+        "capabilities": ["passwordless_sudo"],
+        "architecture": "armv8",
+        "website": WEBSITE,
+    }
+
+
+def _measure(img_xz):
+    """(download size, download sha256, extracted size, extracted sha256), streaming."""
+    dl = hashlib.sha256()
+    ex = hashlib.sha256()
+    dsize = esize = 0
+    dec = lzma.LZMADecompressor()
+    with open(img_xz, "rb") as f:
+        while True:
+            chunk = f.read(CHUNK)
+            if not chunk:
+                break
+            dsize += len(chunk)
+            dl.update(chunk)
+            data = dec.decompress(chunk)
+            esize += len(data)
+            ex.update(data)
+    if not dec.eof:
+        raise ListError("the .img.xz is cut short")
+    return dsize, dl.hexdigest(), esize, ex.hexdigest()
+
+
+def main(argv):
+    if len(argv) != 3:
+        print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
+        return 2
+    pj, img_xz, out = argv
+    try:
+        with open(pj, encoding="utf-8") as f:
+            pilnk_os = json.load(f)
+        if pilnk_os.get("released") is not True:
+            raise ListError("pilnk-os.json says this release is not out yet")
+        dsize, dsha, esize, esha = _measure(img_xz)
+        if dsize != int(pilnk_os["image"]["size_bytes"]) or dsha != pilnk_os["image"]["sha256"]:
+            raise ListError("the .img.xz is not the file pilnk-os.json describes (size or sha256 differ)")
+        entry = build_entry(pilnk_os, esize, esha)
+    except (ListError, OSError, ValueError, KeyError, lzma.LZMAError) as e:
+        print("REFUSED: %s. Nothing written." % (e if isinstance(e, ListError) else type(e).__name__),
+              file=sys.stderr)
+        return 1
+    tmp = out + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"os_list": [entry]}, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, out)
+    print("wrote %s: PiLNK OS %s, %d bytes extracted, sha256 %s" % (out, pilnk_os["version"], esize, esha[:8]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

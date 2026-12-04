@@ -1,0 +1,18 @@
+{
+  "released": true,
+  "version": "2026.11.30",
+  "date": "2026-11-30",
+  "boards": ["Raspberry Pi 4"],
+  "bundle": {
+    "url": "https://github.com/slingb1ade/PiLNK/releases/download/os-2026.11.30/PiLNK-OS-2026.11.30.zip",
+    "sha256": "1466bf0f6a92f4eb959e2f475e92a3a461a9aae6e305cff149ae7772d6c72223",
+    "size_bytes": 1380410504
+  },
+  "image": {
+    "url": "https://github.com/slingb1ade/PiLNK/releases/download/os-2026.11.30/PiLNK-OS-2026.11.30.img.xz",
+    "sha256": "c3368b2d3347dbc91112e97389032d86b4cfc33bc0909798bb68bfcc79a9ac67",
+    "size_bytes": 1314838072
+  },
+  "inkpot": {"url": "https://codeberg.org/Linklabs/Inkpot/releases"},
+  "preflashed_url": "https://pilnk.io/store.html#shop"
+}

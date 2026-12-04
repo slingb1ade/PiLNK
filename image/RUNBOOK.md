@@ -299,3 +299,24 @@ Expect: each item answered yes, or written down.
 (Admin, Nodes, delete). Wipe or reuse the test cards.
 
 Expect: no test nodes left in your node list.
+
+## 10. Raspberry Pi Imager list
+
+After the release is published (the `.img.xz` is on the GitHub Release and `https://pilnk.io/pilnk-os.json`
+names it), make the list Raspberry Pi Imager reads. Owners who use Imager 2.0 or newer add
+`https://pilnk.io/imager/os_list.json` once, then pick PiLNK OS and fill in Imager's settings screen
+(Wi-Fi, user, SSH, host name, time zone); PiLNK OS applies those settings on its first boot.
+
+**Laptop**, in the folder that holds the released `.img.xz`:
+
+```
+curl -fsSLo pilnk-os.json https://pilnk.io/pilnk-os.json
+python3 ~/pilnk/image/make-imager-list.py pilnk-os.json PiLNK-OS-<version>.img.xz os_list.json
+```
+
+Expect: "wrote os_list.json: PiLNK OS <version>, ... bytes extracted, sha256 ...". It refuses (and writes
+nothing) if the `.img.xz` is not the exact file `pilnk-os.json` describes, if the release is not marked
+released, or if `pilnk-os.json` lists a board it does not know.
+
+Put `os_list.json` on pilnk.io at `public_html/imager/os_list.json` (sitegit commit), then open
+`https://pilnk.io/imager/os_list.json` and check it shows the new version.

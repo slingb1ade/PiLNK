@@ -65,3 +65,8 @@ ok "ship: section 8 says a main-built card updates itself like any node" \
    'has "$S8" "updates itself like any node" && ! has "$S8" "replace the branch"'
 ok "ship: section 8 lets the whole-house cut wait for another day on the same cards" \
    'has "$S8" "whole-house" && has "$S8" "same cards"'
+# #816: the Raspberry Pi Imager list is part of publishing a PiLNK OS image
+S10=$(sec 10)
+ok "Imager list: section 10 runs make-imager-list.py" 'has "$S10" "make-imager-list\.py"'
+ok "Imager list: section 10 publishes pilnk.io/imager/os_list.json" 'has "$S10" "pilnk\.io/imager/os_list\.json"'
+ok "Imager list: section 10 says Imager 2.0 or newer" 'has "$S10" "Imager 2"'
