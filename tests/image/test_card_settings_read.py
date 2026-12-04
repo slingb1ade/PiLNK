@@ -185,6 +185,17 @@ ok("bad time zone refused", s.timezone is None and pr)
 s, sk, pr = run(files={"user-data": UD + 'timezone: "Mars/Olympus"\n'})
 ok("unknown time zone refused", s.timezone is None and pr)
 
+s, sk, pr = run(files={"network-config": "network:\n  wifis:\n    wlan0:\n      access-points:\n        Home:\n          password: 0123456701\n"})
+ok("M-1: unquoted number as Wi-Fi password refused, not changed", s.wifi is None and pr)
+s, sk, pr = run(files={"network-config": "network:\n  wifis:\n    wlan0:\n      access-points:\n        on:\n          password: \"password1\"\n"})
+ok("M-1: unquoted SSID that YAML turns into true/false/number refused", s.wifi is None and pr)
+s, sk, pr = run(files={"network-config": "network:\n  wifis:\n    wlan0:\n      access-points:\n        Home:\n          auth:\n            key-management: eap\n            password: \"password1\"\n"})
+ok("M-2: enterprise (eap) network refused, not saved as WPA-PSK", s.wifi is None and pr)
+s, sk, pr = run(files={"network-config": "network:\n  wifis:\n    wlan0:\n      access-points:\n        Home:\n          auth: \"wpa\"\n"})
+ok("M-2: auth that is not a mapping refused, not saved as open", s.wifi is None and pr)
+s, sk, pr = run(files={"network-config": "network:\n  wifis:\n    wlan0:\n      access-points:\n        Home:\n          auth:\n            key-management: psk\n            password: \"password1\"\n"})
+ok("auth key-management psk with password accepted", s.wifi and s.wifi.kind == "psk")
+
 # ---------------- secrets ----------------
 allsk, allpr = [], []
 for w in ("inkpot", "imager"):

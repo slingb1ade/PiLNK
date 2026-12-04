@@ -88,5 +88,31 @@ json.dump(o5, open(pj, "w"))
 out3 = os.path.join(d, "cut.json")
 ok("refuses a .img.xz that is cut short (no file written)", M.main([pj, img, out3]) != 0 and not os.path.exists(out3))
 
+raw2 = os.urandom(5000)
+multi = lzma.compress(raw) + lzma.compress(raw2)
+open(img, "wb").write(multi)
+o6 = copy.deepcopy(OS)
+o6["image"]["size_bytes"] = len(multi)
+o6["image"]["sha256"] = hashlib.sha256(multi).hexdigest()
+json.dump(o6, open(pj, "w"))
+out4 = os.path.join(d, "multi.json")
+rc = M.main([pj, img, out4])
+g4 = json.load(open(out4)) if os.path.exists(out4) else {"os_list": [{}]}
+ok("M-7: two xz streams -> extract size/sha of both", rc == 0 and g4["os_list"][0].get("extract_size") == len(raw) + len(raw2)
+   and g4["os_list"][0].get("extract_sha256") == hashlib.sha256(raw + raw2).hexdigest())
+M.CHUNK = 4096
+cut2 = lzma.compress(raw) + lzma.compress(raw2)[:30]
+open(img, "wb").write(cut2)
+o7 = copy.deepcopy(OS)
+o7["image"]["size_bytes"] = len(cut2)
+o7["image"]["sha256"] = hashlib.sha256(cut2).hexdigest()
+json.dump(o7, open(pj, "w"))
+out5 = os.path.join(d, "cut2.json")
+try:
+    rc = M.main([pj, img, out5])
+    ok("M-7: second stream cut short -> clean refusal", rc != 0 and not os.path.exists(out5))
+except Exception:
+    ok("M-7: second stream cut short -> clean refusal", False)
+
 print("---- %d failed" % FAILS)
 sys.exit(1 if FAILS else 0)

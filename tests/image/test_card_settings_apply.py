@@ -330,5 +330,64 @@ for w in ("inkpot", "imager"):
 ok("secrets: no password, hash, PSK or key in any argv or report (all fixtures)",
    not any(s in blob for s in SECRETS))
 
+# ---------------- final review fixes ----------------
+def log_of(root):
+    p = os.path.join(root, "var/log/pilnk-card-settings.log")
+    return rd(p) if os.path.exists(p) else ""
+
+deep = "#cloud-config\nx: " + "[" * 5000 + "]" * 5000 + "\n"
+rc, root, boot, run = go(files={"user-data": deep, "network-config": open(os.path.join(FX, "inkpot/wifi_key/network-config")).read()})
+ok("I-1a: deeply nested YAML -> rc 0, report written, seed files removed, wifi still applied",
+   rc == 0 and "settings files removed" in log_of(root) and not os.path.exists(os.path.join(boot, "user-data"))
+   and os.path.isfile(os.path.join(root, KF)))
+nc_bad = 'network:\n  version: 2\n  wifis:\n    wlan0:\n      access-points:\n        "a\\ud800b":\n          password: "password1"\n'
+rc, root, boot, run = go(files={"network-config": nc_bad})
+ok("I-1b: lone surrogate in an SSID -> rc 0, report written, files removed",
+   rc == 0 and "settings files removed" in log_of(root) and not os.path.exists(os.path.join(boot, "network-config")))
+rc, root, boot, run = go(files={"user-data": '#cloud-config\n"a\\ud800": 1\nhostname: mypi\n'})
+ok("I-1c: lone surrogate in a key name -> full report in log and on the card",
+   rc == 0 and "settings files removed" in log_of(root) and "settings files removed" in rd(os.path.join(boot, "pilnk-card-settings.txt")))
+rc, root, boot, run = go(files={"user-data": '#cloud-config\n"x\\nFORGED line here": 1\n"y\\rFORGED2": 1\nhostname: mypi\n'})
+lg = log_of(root)
+ok("M-3: card key names cannot add lines to the report", not any(l.startswith("FORGED") for l in lg.splitlines())
+   and lg.count("\n") == rd(os.path.join(boot, "pilnk-card-settings.txt")).count("\n"))
+big = bootdir(files={"user-data": "#cloud-config\n" + "#" * (3 << 20)})
+sizes = []
+real_write = C.os.write
+C.os.write = lambda fd, b: (sizes.append(len(b)), real_write(fd, b))[1]
+try:
+    C.cleanup(big)
+finally:
+    C.os.write = real_write
+ok("I-1d: clean-up zeroes in chunks of at most 1 MiB", sizes and max(sizes) <= (1 << 20) and sum(sizes) >= (3 << 20)
+   and not os.path.exists(os.path.join(big, "user-data")))
+real_apply = C.apply
+C.apply = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+try:
+    rc, root, boot, run = go("inkpot/wifi_key")
+finally:
+    C.apply = real_apply
+ok("I-1: an unexpected error in apply -> rc 0, files removed, report says it failed",
+   rc == 0 and not os.path.exists(os.path.join(boot, "user-data")) and "failed:" in log_of(root)
+   and "boom" not in log_of(root))
+
+def with_cloudinit_rule(text):
+    r = fakeroot()
+    open(os.path.join(r, "etc/sudoers.d/90-cloud-init-users"), "w").write(text)
+    return r
+r = with_cloudinit_rule("# Created by cloud-init v. 25\n\n# User rules for pilnk\npilnk ALL=(ALL) NOPASSWD:ALL\n")
+rc, root, boot, run = go(root=r, files={"user-data": '#cloud-config\nuser:\n  name: pilnk\n  passwd: "%s"\n  sudo: null\n' % MF.HASH6})
+ok("I-2: sudo: null removes an old rule that gives this user sudo without a password",
+   not os.path.exists(os.path.join(r, "etc/sudoers.d/90-cloud-init-users")) and "sudo with password" in log_of(r))
+r = with_cloudinit_rule("pilnk ALL=(ALL) NOPASSWD:ALL\nother ALL=(ALL) ALL\n")
+rc, root, boot, run = go(root=r, files={"user-data": '#cloud-config\nuser:\n  name: pilnk\n  passwd: "%s"\n  sudo: null\n' % MF.HASH6})
+ok("I-2: a shared rule file is kept, and the report says sudo still needs no password",
+   os.path.exists(os.path.join(r, "etc/sudoers.d/90-cloud-init-users")) and "failed: user" in log_of(r))
+
+rch = lambda a: cp(a, 1) if a[0] == "chown" else None
+rc, root, boot, run = go("imager/ssh_key_locked", rules=rch)
+ok("M-5: chown of .ssh fails -> keys count as failed, SSH not turned on for a keys-only user",
+   "failed: user" in log_of(root) and not any(c[:2] == ["systemctl", "enable"] and "ssh" in c for c in run.calls))
+
 print("---- %d failed" % FAILS)
 sys.exit(1 if FAILS else 0)

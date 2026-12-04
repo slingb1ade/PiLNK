@@ -119,6 +119,9 @@ def _load(text, name, problems):
     except yaml.YAMLError:
         problems.append("%s: not read (not valid YAML)" % name)
         return None
+    except Exception:  # noqa: BLE001 - e.g. RecursionError on very deep nesting
+        problems.append("%s: not read (could not be parsed)" % name)
+        return None
     if doc is None:
         return {}
     if not isinstance(doc, dict):
@@ -180,7 +183,7 @@ def _raw_ssid_keys(text):
         return out
     try:
         root = yaml.compose(text)
-    except yaml.YAMLError:
+    except Exception:  # noqa: BLE001 - YAMLError, RecursionError
         return out
 
     def child(node, key):
@@ -312,9 +315,14 @@ def _parse_wifi(net, nc_text, cmdline, problems, skipped):
         problems.append("wifi: more than one network; only the first is saved")
     key, ap = next(iter(aps.items()))
     if not isinstance(key, str):
-        key = str(key)
+        problems.append("wifi: network name is not text (put it in quotes); not saved")
+        return None
     raw, style = _raw_ssid_keys(nc_text).get(key, (None, None))
-    ssid = ssid_bytes(key, raw, style)
+    try:
+        ssid = ssid_bytes(key, raw, style)
+    except UnicodeEncodeError:
+        problems.append("wifi: network name is not valid text; not saved")
+        return None
     if not 1 <= len(ssid) <= 32:
         problems.append("wifi: network name must be 1 to 32 bytes; not saved")
         return None
@@ -326,18 +334,25 @@ def _parse_wifi(net, nc_text, cmdline, problems, skipped):
     hidden = ap.get("hidden") is True
     pw = ap.get("password")
     auth = ap.get("auth")
-    if pw is None and isinstance(auth, dict):
-        pw = auth.get("password")
-        if pw is None and str(auth.get("key-management", "")).lower() not in ("", "none"):
-            problems.append("wifi: security type not supported; not saved")
+    if auth is not None:
+        if not isinstance(auth, dict):
+            problems.append("wifi: security settings are not a mapping; not saved")
+            return None
+        km = auth.get("key-management", "")
+        km = km.lower() if isinstance(km, str) else None
+        if pw is None:
+            pw = auth.get("password")
+        if km not in ("", "psk", "none") or (km == "none" and pw is not None):
+            problems.append("wifi: security type not supported (WPA personal or open only); not saved")
             return None
     if pw is None:
         return Wifi(ssid, "open", None, hidden, country)
     if not isinstance(pw, str):
-        pw = str(pw) if isinstance(pw, int) else None
-    if pw is not None and HEX64_RE.match(pw):
+        problems.append("wifi: password is not text (put it in quotes); not saved")
+        return None
+    if HEX64_RE.match(pw):
         return Wifi(ssid, "hex", pw.lower(), hidden, country)
-    if pw is not None and 8 <= len(pw) <= 63 and all(0x20 <= ord(c) <= 0x7E for c in pw):
+    if 8 <= len(pw) <= 63 and all(0x20 <= ord(c) <= 0x7E for c in pw):
         return Wifi(ssid, "psk", pw, hidden, country)
     problems.append("wifi: password must be 8 to 63 characters or a 64-hex key; not saved")
     return None
@@ -410,6 +425,7 @@ CARD_HOSTNAME = "var/lib/pilnk/card-hostname"
 REPORT_BOOT = "pilnk-card-settings.txt"
 REPORT_LOG = "var/log/pilnk-card-settings.log"
 SEED_FILES = ("user-data", "network-config", "meta-data")
+ZERO_CHUNK = 1 << 20
 
 
 def _p(root, rel):
@@ -584,7 +600,8 @@ def apply_user(u, root, run):
             os.makedirs(sshdir, mode=0o700, exist_ok=True)
             os.chmod(sshdir, 0o700)
             _write(os.path.join(sshdir, "authorized_keys"), "\n".join(u.keys) + "\n", 0o600)
-            _call(run, ["chown", "-R", name + ":", sshdir])
+            if not _call(run, ["chown", "-R", name + ":", sshdir]):
+                raise OSError("chown")
             detail.append("%d key%s" % (len(u.keys), "" if len(u.keys) == 1 else "s"))
         except OSError:
             failed.append("SSH keys")
@@ -603,12 +620,26 @@ def apply_user(u, root, run):
         except OSError:
             failed.append("sudo rule")
     elif u.sudo == "password":
+        sd = _p(root, "etc/sudoers.d")
+        for n in sorted(_listdir(sd)):
+            p = os.path.join(sd, n)
+            if p == sudo_file:
+                continue
+            verdict = _nopasswd_rule(p, name)
+            if verdict == "only":
+                try:
+                    os.unlink(p)
+                except OSError:
+                    failed.append("sudo rule")
+            elif verdict == "shared":
+                failed.append("sudo rule (another file still gives %s sudo without a password)" % name)
         if os.path.lexists(sudo_file):
             try:
                 os.unlink(sudo_file)
             except OSError:
                 failed.append("sudo rule")
-        detail.append("sudo with password")
+        if not any(f.startswith("sudo rule") for f in failed):
+            detail.append("sudo with password")
     user_ok = (has_pw and "password" not in failed) or (bool(u.keys) and "SSH keys" not in failed)
     what = "%s%s" % (name, " (new)" if created else "")
     if detail:
@@ -616,6 +647,22 @@ def apply_user(u, root, run):
     if failed:
         return ("user", "failed", what + "; not set: " + ", ".join(failed)), user_ok
     return ("user", "applied", what), user_ok
+
+
+def _nopasswd_rule(path, name):
+    """None: no NOPASSWD rule for name. "only": every rule in the file is one. "shared": mixed."""
+    try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return None
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = [l.strip() for l in f]
+    except OSError:
+        return None
+    rules = [l for l in lines if l and not l.startswith("#")]
+    mine = [l for l in rules if l.split()[0] == name and "NOPASSWD" in l]
+    if not mine:
+        return None
+    return "only" if len(mine) == len(rules) else "shared"
 
 
 def apply_ssh(s, user_ok, root, run, first_boot):
@@ -696,7 +743,10 @@ def cleanup(boot_dir):
             size = os.path.getsize(p)
             fd = os.open(p, os.O_WRONLY | os.O_NOFOLLOW)
             try:
-                os.write(fd, b"\0" * size)
+                zero = b"\0" * min(size, ZERO_CHUNK)
+                left = size
+                while left > 0:
+                    left -= os.write(fd, zero[:min(left, ZERO_CHUNK)])
                 os.fsync(fd)
             finally:
                 os.close(fd)
@@ -710,11 +760,19 @@ def cleanup(boot_dir):
     return gone
 
 
+def _safe(s, limit=80):
+    """One printable line: control, line-break and surrogate characters become '?'."""
+    s = str(s)
+    out = "".join("?" if (ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F or 0xD800 <= ord(c) <= 0xDFFF
+                          or c in "\u2028\u2029") else c for c in s)
+    return out if len(out) <= limit else out[:limit] + "…"
+
+
 def report_text(rows, skipped, problems, removed, now):
     def fmt(status):
         items = ["%s (%s)" % (n, why) if why else n for n, st, why in rows if st == status]
         return ", ".join(items) if items else "—"
-    skip = [x for x in [fmt("skipped")] if x != "—"] + ["%s (not supported)" % k for k in skipped]
+    skip = [x for x in [fmt("skipped")] if x != "—"] + ["%s (not supported)" % _safe(k) for k in skipped]
     out = ["PiLNK card settings — %s" % now.strftime("%Y-%m-%d %H:%M UTC"),
            "applied: " + fmt("applied"),
            "skipped: " + (", ".join(skip) if skip else "—"),
@@ -737,17 +795,27 @@ def main(boot_dir=BOOT, root="", run=None, now=None, zoneinfo_dir="/usr/share/zo
     now = now or datetime.datetime.now(datetime.timezone.utc)
     if not any(os.path.lexists(os.path.join(boot_dir, n)) for n in ("user-data", "network-config")):
         return 0
-    docs, problems = read_files(boot_dir)
-    s, skipped, p2 = parse(docs, zoneinfo_dir=zoneinfo_dir)
-    problems += p2
-    first_boot = not any(n.startswith("ssh_host_") for n in _listdir(_p(root, "etc/ssh")))
-    rows = apply(s, root, run, first_boot)
-    removed = cleanup(boot_dir)
-    text = report_text(rows, skipped, problems, removed, now)
+    rows, skipped, problems = [], [], []
+    try:
+        docs, problems = read_files(boot_dir)
+        s, skipped, p2 = parse(docs, zoneinfo_dir=zoneinfo_dir)
+        problems += p2
+        first_boot = not any(n.startswith("ssh_host_") for n in _listdir(_p(root, "etc/ssh")))
+        rows = apply(s, root, run, first_boot)
+    except Exception:  # noqa: BLE001 - never leave the card's settings files behind
+        rows.append(("card settings", "failed", "unexpected error; the rest was not applied"))
+    try:
+        removed = cleanup(boot_dir)
+    except Exception:  # noqa: BLE001
+        removed = False
+    try:
+        text = report_text(rows, skipped, problems, removed, now)
+    except Exception:  # noqa: BLE001
+        text = "PiLNK card settings — report could not be written in full\n"
     for path, mode in ((os.path.join(boot_dir, REPORT_BOOT), "w"), (_p(root, REPORT_LOG), "a")):
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, mode, encoding="utf-8") as f:
+            with open(path, mode, encoding="utf-8", errors="replace") as f:
                 f.write(text)
         except OSError:
             pass

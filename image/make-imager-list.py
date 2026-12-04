@@ -62,9 +62,19 @@ def _measure(img_xz):
                 break
             dsize += len(chunk)
             dl.update(chunk)
-            data = dec.decompress(chunk)
-            esize += len(data)
-            ex.update(data)
+            while chunk:
+                if dec.eof:  # next xz stream (after optional zero padding)
+                    chunk = chunk.lstrip(b"\0")
+                    if not chunk:
+                        break
+                    dec = lzma.LZMADecompressor()
+                try:
+                    data = dec.decompress(chunk)
+                except (lzma.LZMAError, EOFError):
+                    raise ListError("the .img.xz is damaged")
+                esize += len(data)
+                ex.update(data)
+                chunk = dec.unused_data if dec.eof else b""
     if not dec.eof:
         raise ListError("the .img.xz is cut short")
     return dsize, dl.hexdigest(), esize, ex.hexdigest()
