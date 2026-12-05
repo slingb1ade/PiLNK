@@ -185,6 +185,41 @@ rf = lambda a: cp(a, 1) if a[:3] == ["nmcli", "connection", "load"] else None
 rc, root, boot, run = go("inkpot/wifi_key", rules=rf)
 rep = rd(os.path.join(root, "var/log/pilnk-card-settings.log"))
 ok("nmcli load fails -> wifi failed row, others still applied", "failed: wifi" in rep and "hostname" in rep.split("failed:")[0])
+ok("#831: load fails -> the Wi-Fi is not started", not run.has("nmcli", "-w", "0", "connection", "up"))
+
+# ---------------- #831: start the card's Wi-Fi once everything is in place ----------------
+# Loading a profile does not make NetworkManager try it. If an older saved copy (wrong
+# password) was tried first, that try ends "no secrets" and NetworkManager stops trying
+# the profile for the rest of the boot (seen on hardware, 5 Dec, runs A and B). So the
+# card starts it itself, by its fixed UUID, without waiting for the join.
+wlog = lambda r: rd(os.path.join(r, "var/log/pilnk-card-settings.log"))
+UP = ("nmcli", "-w", "0", "connection", "up", "uuid", C.CON_UUID)
+rc, root, boot, run = go("inkpot/wifi_key")
+ok("#831: the card's Wi-Fi is started by its fixed UUID, without waiting", run.has(*UP))
+later = [run.idx(*p) for p in (("nmcli", "connection", "load"), ("hostnamectl",), ("useradd",),
+                               ("timedatectl",)) if run.idx(*p) >= 0]
+ok("#831: started after the load and after hostname, user and time zone (DHCP sends the new name)",
+   len(later) == 4 and run.idx(*UP) > max(later))
+ok("#831: started once", sum(1 for c in run.calls if c[:5] == list(UP[:5])) == 1)
+ok("#831: report unchanged: wifi applied", "applied: wifi (network saved, country NZ)" in wlog(root))
+rup = lambda a: cp(a, 10) if a[:5] == list(UP[:5]) else None
+rc, root, boot, run = go("inkpot/wifi_key", rules=rup)
+ok("#831: start refused (network not in range) -> wifi still applied, nothing failed",
+   "applied: wifi" in wlog(root) and "failed: wifi" not in wlog(root))
+
+
+def rboom(a):
+    if a[:5] == list(UP[:5]):
+        raise FileNotFoundError("nmcli")
+    return None
+
+
+rc, root, boot, run = go("inkpot/wifi_key", rules=rboom)
+ok("#831: start crashes -> wifi still applied, main returns 0", rc == 0 and "applied: wifi" in wlog(root))
+rc, root, boot, run = go("imager/no_wifi")
+ok("#831: no Wi-Fi on the card -> nothing started", not run.has("nmcli", "-w", "0", "connection", "up"))
+rc, root, boot, run = go("inkpot/ethernet_only")
+ok("#831: Ethernet-only card -> nothing started", not run.has("nmcli", "-w", "0", "connection", "up"))
 
 # ---------------- hostname ----------------
 rc, root, boot, run = go("inkpot/wifi_key")

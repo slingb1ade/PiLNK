@@ -726,7 +726,21 @@ def apply(s, root, run, first_boot):
             rows.append(apply_timezone(s.timezone, run))
         except Exception:  # noqa: BLE001
             rows.append(("time zone", "failed", "unexpected error"))
+    if any(r[0] == "wifi" and r[1] == "applied" for r in rows):
+        start_wifi(run)
     return rows
+
+
+def start_wifi(run):
+    """Start the card's Wi-Fi now, last, so DHCP sends the new hostname (#831).
+
+    Loading a profile does not make NetworkManager try it. If an older saved copy
+    (say a wrong password) was tried first, that try ends "no secrets" and
+    NetworkManager leaves the profile alone for the rest of the boot. A started
+    activation replaces any try still running on the old settings. -w 0: do not
+    wait for the join; the Wi-Fi setup hotspot still steps in if this one fails
+    (network out of range). The outcome never changes the report row."""
+    _call(run, ["nmcli", "-w", "0", "connection", "up", "uuid", CON_UUID])
 
 
 def cleanup(boot_dir):
