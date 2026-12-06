@@ -53,8 +53,16 @@ WIFI_MSG="this build card has a Wi-Fi network saved, or has joined one. A build 
 if command -v nmcli >/dev/null 2>&1 && nmcli -t -f TYPE connection show 2>/dev/null | grep -qx '802-11-wireless'; then
   die "$WIFI_MSG"
 fi
-if sudo grep -qs '=' "$NM_STATE/seen-bssids"; then
-  die "$WIFI_MSG"
+# the file is root's: without a working sudo the check below could not tell
+# "never joined" from "could not look", so stop here rather than pass
+sudo true || die "this script needs sudo, and sudo did not work. On a build card the first user (pilnk) has it without a password; log in as that user and run this again."
+if sudo test -e "$NM_STATE/seen-bssids"; then
+  sudo grep -q '=' "$NM_STATE/seen-bssids"
+  case $? in
+    0) die "$WIFI_MSG" ;;
+    1) ;;
+    *) die "could not read NetworkManager's state ($NM_STATE/seen-bssids), so this card cannot be shown to have stayed off Wi-Fi. Nothing was built." ;;
+  esac
 fi
 
 command -v growpart >/dev/null 2>&1 || die "growpart is missing — run: sudo apt install cloud-guest-utils (first boot can't grow the card without it)"

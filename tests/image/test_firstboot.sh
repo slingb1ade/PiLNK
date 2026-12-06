@@ -413,11 +413,11 @@ cs_setup; printf 'mypi\nother\n' > "$ROOT/var/lib/pilnk/card-hostname"; run
 ok "card hostname: two lines -> pilnk-7f3a" 'called "set-hostname pilnk-7f3a"'
 cs_setup; run
 ok "no card-hostname file -> pilnk-7f3a" 'called "set-hostname pilnk-7f3a"'
-ok "ssh not enabled -> not started" '! called "systemctl --no-block start ssh"'
+ok "ssh not enabled -> not started" '! called "systemctl --no-block restart ssh"'
 cs_setup; : > "$ROOT/.ssh_on"; run
-ok "ssh enabled by the card -> started after the new host keys" 'before ssh-keygen "systemctl --no-block start ssh"'
+ok "ssh enabled by the card -> started after the new host keys" 'before ssh-keygen "systemctl --no-block restart ssh"'
 cs_setup; : > "$ROOT/.ssh_on"; fakebin ssh-keygen 'exit 1'; run
-ok "ssh-keygen fails -> ssh not started" '! called "systemctl --no-block start ssh"'
+ok "ssh-keygen fails -> ssh not started" '! called "systemctl --no-block restart ssh"'
 
 # --- #834: the card enabled ssh on boot 1, then the grow reboot came before the host keys. On
 # boot 2 systemd starts ssh with no keys; it fails 5 times and reaches its start limit, and a
@@ -426,15 +426,23 @@ lim_setup() { cs_setup; : > "$ROOT/.ssh_on"; : > "$ROOT/.ssh_limit"
   fakebin systemctl 'case "$1" in
     is-enabled) [ -e "$ROOT/.ssh_on" ];;
     reset-failed) [ "$2" = ssh ] && rm -f "$ROOT/.ssh_limit";;
-    --no-block) if [ "$2 $3" = "start ssh" ]; then [ -e "$ROOT/.ssh_limit" ] && exit 1; : > "$ROOT/.ssh_up"; fi;;
+    --no-block) if [ "$2 $3" = "restart ssh" ]; then [ -e "$ROOT/.ssh_limit" ] && exit 1; : > "$ROOT/.ssh_up"; fi;;
   esac'; }
 lim_setup; run
 ok "#834: ssh at its start limit still starts" '[ -e "$ROOT/.ssh_up" ]'
-ok "#834: failed state cleared after the keys, before the start" 'before ssh-keygen "systemctl reset-failed ssh" && before "systemctl reset-failed ssh" "systemctl --no-block start ssh"'
+ok "#834: failed state cleared after the keys, before the start" 'before ssh-keygen "systemctl reset-failed ssh" && before "systemctl reset-failed ssh" "systemctl --no-block restart ssh"'
 ok "#834: first boot goes on to the end" '[ $RC -eq 0 ]'
 cs_setup; run
 ok "#834: ssh not enabled -> failed state not touched" '! called "systemctl reset-failed"'
 # reset-failed itself fails (the unit is not loaded): the start is still tried
 cs_setup; : > "$ROOT/.ssh_on"
 fakebin systemctl 'case "$1" in is-enabled) [ -e "$ROOT/.ssh_on" ];; reset-failed) exit 1;; esac'; run
-ok "#834: reset-failed fails -> start still tried, first boot goes on" 'called "systemctl --no-block start ssh" && [ $RC -eq 0 ]'
+ok "#834: reset-failed fails -> start still tried, first boot goes on" 'called "systemctl --no-block restart ssh" && [ $RC -eq 0 ]'
+# review: ssh is already running on old host keys (first boot re-run after a power cut, or ssh's
+# own boot start raced the key making). A plain start would leave it serving the old keys.
+cs_setup; : > "$ROOT/.ssh_on"; : > "$ROOT/.ssh_running"
+fakebin systemctl 'case "$1" in
+  is-enabled) [ -e "$ROOT/.ssh_on" ];;
+  --no-block) case "$2 $3" in "start ssh") : ;; "restart ssh") : > "$ROOT/.ssh_fresh";; esac;;
+esac'; run
+ok "#834 review: ssh already running -> restarted, so it serves the new host keys" '[ -e "$ROOT/.ssh_fresh" ]'

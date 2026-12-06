@@ -135,7 +135,9 @@ stage_identity() {
     # failed 5 times and stopped trying; without this the start below is
     # refused and ssh stays down until the next reboot
     systemctl reset-failed ssh 2>/dev/null || true
-    systemctl --no-block start ssh || log "identity: ssh start failed"
+    # restart, not start: if ssh is somehow already up (first boot run again
+    # after a power cut) it must drop the old host keys for the new ones
+    systemctl --no-block restart ssh || log "identity: ssh start failed"
   fi
   log "identity: hostname $host"
 }

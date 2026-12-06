@@ -95,7 +95,7 @@ good_machine; HOME="$ROOT/home/other" run "$REPO/image/pilnk-image-build.sh"; re
 # growpart missing: a PATH holding only the tools the script needs (no growpart)
 good_machine; rm -f "$BIN/growpart"
 TOOLS="$ROOT/.tools"; mkdir -p "$TOOLS"
-for t in bash dirname grep timeout cat env find; do ln -sf "$(PATH="$ORIG_PATH" command -v $t)" "$TOOLS/$t"; done
+for t in bash dirname grep timeout cat env find true test; do ln -sf "$(PATH="$ORIG_PATH" type -P $t)" "$TOOLS/$t"; done
 SAVED_PATH="$PATH"; PATH="$BIN:$TOOLS"
 run; refused "growpart missing" "growpart is missing — run: sudo apt install cloud-guest-utils"
 PATH="$SAVED_PATH"
@@ -113,6 +113,12 @@ ok "saved Wi-Fi network: says how to fix it" "grep -qi 'Ethernet only' <<<\"\$OU
 good_machine; printf '[seen-bssids]\n6f0c6f1e-5a1c=AA:BB:CC:DD:EE:FF,\n' > "$ROOT/nm/seen-bssids"
 run; refused "has joined Wi-Fi before (seen-bssids)" "$WIFI_MSG"
 ok "seen-bssids: the access point is not printed" "! grep -q 'AA:BB' <<<\"\$OUT\""
+# review: the check must not pass just because sudo could not read the file
+good_machine; printf '[seen-bssids]\n6f0c6f1e-5a1c=AA:BB:CC:DD:EE:FF,\n' > "$ROOT/nm/seen-bssids"; fakebin sudo 'exit 1'
+run; refused "sudo does not work" "needs sudo"
+good_machine; printf '[seen-bssids]\n6f0c6f1e-5a1c=AA:BB:CC:DD:EE:FF,\n' > "$ROOT/nm/seen-bssids"
+fakebin sudo 'case "$1" in -u) shift 2; [ "$1" = -H ] && shift;; esac; [ "$1" = grep ] && exit 2; exec "$@"'
+run; refused "NetworkManager's state cannot be read" "could not read"
 good_machine; printf '[seen-bssids]\n' > "$ROOT/nm/seen-bssids"
 run; ok "seen-bssids with no entries: not refused" "[ '$RC' = 0 ]"
 good_machine; rm -f "$BIN/nmcli"; rm -rf "$ROOT/nm"
