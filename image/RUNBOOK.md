@@ -87,8 +87,9 @@ bash ~/pilnk/image/pilnk-image-build.sh
 ```
 
 It refuses, and says why, if: the user is not `pilnk`, the OS is not Trixie, it is not 64-bit,
-a dongle is plugged in, `growpart` or `dnsmasq-base` (the Wi-Fi setup hotspot needs it) is missing,
-or it is not run from `~/pilnk`.
+a dongle is plugged in, the card has a Wi-Fi network saved or has ever joined one (write the card
+again with the Build card setup on Ethernet only), `growpart` or `dnsmasq-base` (the Wi-Fi setup
+hotspot needs it) is missing, or it is not run from `~/pilnk`.
 It creates the `pilnk-svc` account and installs PiLNK for it without starting it. Root's signed copy is
 filled and switched from birth, but **held** (`/var/lib/pilnk/state/image-hold`): nothing of root's runs on
 the build card, and first boot lifts the hold. The ATC audio engine is built by root from that copy.

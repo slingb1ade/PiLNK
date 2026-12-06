@@ -64,6 +64,9 @@ good_machine() {
   fakebin sudo 'case "$1" in -u) shift 2; [ "$1" = -H ] && shift;; esac; exec "$@"'
   fakebin stat 'case "$*" in *%U*) echo "${STUB_OWNER:-pilnk-svc}";; *) exec /usr/bin/stat "$@";; esac'
   : > "$ROOT/.rtl_out"; : > "$ROOT/.lsusb"
+  # #832: an Ethernet-only build card: no Wi-Fi connection, NetworkManager never saw an access point
+  fakebin nmcli 'printf "802-3-ethernet\nloopback\n"'
+  rm -rf "$ROOT/nm"; mkdir -p "$ROOT/nm"; export PILNK_NM_STATE="$ROOT/nm"
 }
 
 # shellcheck disable=SC2034  # OUT is read by eval in ok()
@@ -101,6 +104,21 @@ good_machine; fakebin dpkg-query 'exit 1'
 run; refused "dnsmasq-base missing" "dnsmasq-base is missing — run: sudo apt install dnsmasq-base"
 good_machine; fakebin dpkg-query 'printf "deinstall ok config-files"'
 run; refused "dnsmasq-base removed (config files only)" "dnsmasq-base is missing"
+
+# #832: a build card that has a Wi-Fi network saved, or has ever joined one, is refused
+WIFI_MSG="must never join Wi-Fi"
+good_machine; fakebin nmcli 'printf "802-3-ethernet\n802-11-wireless\nloopback\n"'
+run; refused "saved Wi-Fi network" "$WIFI_MSG"
+ok "saved Wi-Fi network: says how to fix it" "grep -qi 'Ethernet only' <<<\"\$OUT\""
+good_machine; printf '[seen-bssids]\n6f0c6f1e-5a1c=AA:BB:CC:DD:EE:FF,\n' > "$ROOT/nm/seen-bssids"
+run; refused "has joined Wi-Fi before (seen-bssids)" "$WIFI_MSG"
+ok "seen-bssids: the access point is not printed" "! grep -q 'AA:BB' <<<\"\$OUT\""
+good_machine; printf '[seen-bssids]\n' > "$ROOT/nm/seen-bssids"
+run; ok "seen-bssids with no entries: not refused" "[ '$RC' = 0 ]"
+good_machine; rm -f "$BIN/nmcli"; rm -rf "$ROOT/nm"
+SAVED_PATH="$PATH"; PATH="$BIN:$TOOLS"   # no nmcli anywhere on the PATH, no state folder
+run; ok "no nmcli and no state folder: not refused for Wi-Fi" "! grep -q '$WIFI_MSG' <<<\"\$OUT\""
+PATH="$SAVED_PATH"
 
 # ---- happy path ------------------------------------------------------------
 good_machine

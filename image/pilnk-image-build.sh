@@ -11,13 +11,15 @@
 #      arms them), then one more sync so first boot runs root's code from
 #      /var/lib/pilnk/current.
 # Then prints the next step. Refuses (exit 1, saying why) unless: user pilnk,
-# Trixie, arm64, no RTL-SDR / Airspy plugged in, growpart and dnsmasq-base
-# present, and this script lives in $HOME/pilnk (the build clone). After
+# Trixie, arm64, no RTL-SDR / Airspy plugged in, no Wi-Fi network saved or
+# ever joined, growpart and dnsmasq-base present, and this script lives in
+# $HOME/pilnk (the build clone). After
 # step 1 it also refuses unless root's copy switched, is a complete signed
 # release, and that release is exactly the build clone's commit: an image can
 # only be built from a signed release. The app clone is put on that commit.
 #
-# Test hooks: PILNK_ROOT (prefix for installed files), PILNK_OS_RELEASE.
+# Test hooks: PILNK_ROOT (prefix for installed files), PILNK_OS_RELEASE,
+# PILNK_NM_STATE (NetworkManager's state folder).
 set -u
 
 die() { echo "pilnk-image-build: $*" >&2; exit 1; }
@@ -41,6 +43,18 @@ if command -v rtl_test >/dev/null 2>&1 && timeout 3 rtl_test 2>&1 | grep -qE 'SN
 fi
 if command -v lsusb >/dev/null 2>&1 && lsusb 2>/dev/null | grep -qi airspy; then
   die "an Airspy is plugged in. Unplug the Pi4's dongles first."
+fi
+
+# #832: a build card must never join Wi-Fi. NetworkManager records the access
+# point, and sterilise can only delete what it knows to look for. Nothing about
+# the network is printed.
+NM_STATE="${PILNK_NM_STATE:-/var/lib/NetworkManager}"
+WIFI_MSG="this build card has a Wi-Fi network saved, or has joined one. A build card must never join Wi-Fi: traces of your network could end up in the image. In Inkpot, edit the Build card setup to Ethernet only (untick Wi-Fi), write the card again, and start from RUNBOOK section 1."
+if command -v nmcli >/dev/null 2>&1 && nmcli -t -f TYPE connection show 2>/dev/null | grep -qx '802-11-wireless'; then
+  die "$WIFI_MSG"
+fi
+if sudo grep -qs '=' "$NM_STATE/seen-bssids"; then
+  die "$WIFI_MSG"
 fi
 
 command -v growpart >/dev/null 2>&1 || die "growpart is missing — run: sudo apt install cloud-guest-utils (first boot can't grow the card without it)"
