@@ -418,3 +418,23 @@ cs_setup; : > "$ROOT/.ssh_on"; run
 ok "ssh enabled by the card -> started after the new host keys" 'before ssh-keygen "systemctl --no-block start ssh"'
 cs_setup; : > "$ROOT/.ssh_on"; fakebin ssh-keygen 'exit 1'; run
 ok "ssh-keygen fails -> ssh not started" '! called "systemctl --no-block start ssh"'
+
+# --- #834: the card enabled ssh on boot 1, then the grow reboot came before the host keys. On
+# boot 2 systemd starts ssh with no keys; it fails 5 times and reaches its start limit, and a
+# plain start is then refused. First boot clears that state before it starts ssh. ---
+lim_setup() { cs_setup; : > "$ROOT/.ssh_on"; : > "$ROOT/.ssh_limit"
+  fakebin systemctl 'case "$1" in
+    is-enabled) [ -e "$ROOT/.ssh_on" ];;
+    reset-failed) [ "$2" = ssh ] && rm -f "$ROOT/.ssh_limit";;
+    --no-block) if [ "$2 $3" = "start ssh" ]; then [ -e "$ROOT/.ssh_limit" ] && exit 1; : > "$ROOT/.ssh_up"; fi;;
+  esac'; }
+lim_setup; run
+ok "#834: ssh at its start limit still starts" '[ -e "$ROOT/.ssh_up" ]'
+ok "#834: failed state cleared after the keys, before the start" 'before ssh-keygen "systemctl reset-failed ssh" && before "systemctl reset-failed ssh" "systemctl --no-block start ssh"'
+ok "#834: first boot goes on to the end" '[ $RC -eq 0 ]'
+cs_setup; run
+ok "#834: ssh not enabled -> failed state not touched" '! called "systemctl reset-failed"'
+# reset-failed itself fails (the unit is not loaded): the start is still tried
+cs_setup; : > "$ROOT/.ssh_on"
+fakebin systemctl 'case "$1" in is-enabled) [ -e "$ROOT/.ssh_on" ];; reset-failed) exit 1;; esac'; run
+ok "#834: reset-failed fails -> start still tried, first boot goes on" 'called "systemctl --no-block start ssh" && [ $RC -eq 0 ]'

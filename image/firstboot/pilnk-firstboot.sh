@@ -131,6 +131,10 @@ stage_identity() {
   systemctl --no-block try-restart avahi-daemon || log "identity: avahi restart failed"
   # #816: the card asked for SSH; it waited for these host keys before starting
   if systemctl is-enabled --quiet ssh 2>/dev/null; then
+    # #834: after the grow reboot systemd already tried ssh with no host keys,
+    # failed 5 times and stopped trying; without this the start below is
+    # refused and ssh stays down until the next reboot
+    systemctl reset-failed ssh 2>/dev/null || true
     systemctl --no-block start ssh || log "identity: ssh start failed"
   fi
   log "identity: hostname $host"
