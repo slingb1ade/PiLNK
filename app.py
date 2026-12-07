@@ -2853,8 +2853,9 @@ def api_badges():
         return jsonify(out)
     try:
         req = urllib.request.Request(
-            'https://pilnk.io/api/achievements.php?action=node_showcase&verify_code=' + NODE_VERIFY_CODE,
-            headers={'User-Agent': 'PiLNK/1.0'}
+            # Node code in a header, never the URL: URLs end up in access logs (#838).
+            'https://pilnk.io/api/achievements.php?action=node_showcase',
+            headers={'User-Agent': 'PiLNK/1.0', 'X-PiLNK-Node-Code': NODE_VERIFY_CODE}
         )
         with urllib.request.urlopen(req, timeout=10) as r:
             data = json.loads(r.read())
@@ -2970,8 +2971,9 @@ def api_arrival_paths():
         return jsonify(out)
     try:
         req = urllib.request.Request(
-            'https://pilnk.io/api/arrival-paths.php?apt=NZAA&verify_code=' + urllib.parse.quote(NODE_VERIFY_CODE),
-            headers={'User-Agent': 'PiLNK/1.0'})
+            # Node code in a header, never the URL: URLs end up in access logs (#838).
+            'https://pilnk.io/api/arrival-paths.php?apt=NZAA',
+            headers={'User-Agent': 'PiLNK/1.0', 'X-PiLNK-Node-Code': NODE_VERIFY_CODE})
         with urllib.request.urlopen(req, timeout=10) as r:
             data = json.loads(r.read())
         if not isinstance(data, dict) or not isinstance(data.get('paths'), list):
