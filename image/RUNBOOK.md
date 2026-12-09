@@ -167,9 +167,9 @@ Expect: either the Pi is off, or you have `pilnk-sterilise-failed.txt` telling y
 ## 6. Save the image
 
 **Laptop**: put the card in the laptop, open Inkpot 0.8, choose "Save to image", pick the card,
-leave Shrink and Compress on, save it as `~/pilnk-images/pilnk-sterile.img` (make the folder first: `mkdir -p ~/pilnk-images`;
+leave Shrink and Compress on, save it as `~/Downloads/pilnk-images/pilnk-sterile.img` (make the folder first: `mkdir -p ~/Downloads/pilnk-images`;
 the disk needs room for the full card size). Type the name ending in `.img`: with Compress on, Inkpot adds `.xz` itself.
-In the save dialog, click through to the `pilnk-images` folder and type only the file name: Inkpot runs as root, so a typed `~/`
+In the save dialog, click through to the `Downloads/pilnk-images` folder and type only the file name: Inkpot runs as root, so a typed `~/`
 may not mean your home folder. Don't keep Inkpot's default name either: it is the same as any other card saved today.
 
 Expect: "Saved ... card -> pilnk-sterile.img.xz (...), sha256 saved". A `.sha256` file sits next to it.
@@ -179,7 +179,7 @@ Expect: "Saved ... card -> pilnk-sterile.img.xz (...), sha256 saved". A `.sha256
 **Laptop**: decompress (keep the `.xz`):
 
 ```
-cd ~/pilnk-images
+cd ~/Downloads/pilnk-images
 xz -dk pilnk-sterile.img.xz
 ```
 
@@ -199,7 +199,7 @@ Expect: the same release commit you noted on the build card in section 2.
 
 ```
 cd ~/pilnk-main
-sudo bash image/pilnk-image-verify.sh ~/pilnk-images/pilnk-sterile.img --denylist ~/.config/pilnk/denylist
+sudo bash image/pilnk-image-verify.sh ~/Downloads/pilnk-images/pilnk-sterile.img --denylist ~/.config/pilnk/denylist
 ```
 
 Expect: it ends with `CLEAN: no rule failures, no raw-image hits`.

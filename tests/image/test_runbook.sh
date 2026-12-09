@@ -21,7 +21,7 @@ ok "I6: no 10-minute power-pull rule; pull only after 2 hours" '! has "$S5" "aft
 ok "I6: points at the console / failure file for a stopped Pi" 'has "$S5" "pilnk-sterilise-failed.txt" && has "$S5" "screen|console|HDMI"'
 ok "M12: first boot reboots once to grow the card" 'grep -qiE "first boot.*reboots? once|reboots? once.*(grow|fill)" "$RB"'
 ok "Inkpot M-2: save name ends .img (Inkpot adds .xz)" \
-   'has "$S6" "save it as \`~/pilnk-images/pilnk-sterile\.img\`" && ! has "$S6" "save it as \`[^\`]*\.img\.xz\`" && has "$S6" "pilnk-sterile\.img\.xz"'
+   'has "$S6" "save it as \`~/Downloads/pilnk-images/pilnk-sterile\.img\`" && ! has "$S6" "save it as \`[^\`]*\.img\.xz\`" && has "$S6" "pilnk-sterile\.img\.xz"'
 ok "C2: test matrix checks the setup page with tar1090 installed" 'has "$S8" "lighttpd|tar1090"'
 # 2 Dec 2026: Inkpot 0.8 writes the build card and its settings, so Imager and the
 # write-build-userdata.sh fallback are retired.
@@ -82,3 +82,9 @@ ok "9 Dec: section 10 says the test list is never published and how to go back t
    'has "$S10" "never (publish|put)" && has "$S10" "Raspberry Pi \(default\)"'
 ok "9 Dec: section 10 lists the Imager card checks (Wi-Fi, SSH by password, host name)" \
    'has "$S10" "\[ \].*Wi-Fi" && has "$S10" "\[ \].*ssh" && has "$S10" "\[ \].*host name"'
+# 9 Dec 2026: the images folder is ~/Downloads/pilnk-images (where make-bundle.sh and the
+# Imager test looked); sections 6 and 7 said ~/pilnk-images
+ok "9 Dec: sections 6 and 7 use ~/Downloads/pilnk-images, and no bare ~/pilnk-images is left" \
+   'has "$S6" "mkdir -p ~/Downloads/pilnk-images" && has "$S7" "cd ~/Downloads/pilnk-images" && has "$S7" "verify\.sh ~/Downloads/pilnk-images/pilnk-sterile\.img" && ! grep -q "~/pilnk-images" "$RB"'
+ok "9 Dec: section 6 still says to click through to the folder in Inkpot's save dialog" \
+   'has "$S6" "click through to the \`Downloads/pilnk-images\` folder"'
