@@ -63,7 +63,7 @@ json.dump(o3, open(pj, "w"))
 out = os.path.join(d, "os_list.json")
 rc = M.main([pj, img, out])
 got = json.load(open(out)) if os.path.exists(out) else {}
-ok("main: rc 0 and writes {os_list: [entry]}", rc == 0 and list(got) == ["os_list"] and len(got["os_list"]) == 1)
+ok("main: rc 0 and writes {imager, os_list: [entry]}", rc == 0 and sorted(got) == ["imager", "os_list"] and len(got["os_list"]) == 1)
 ok("main: extract_size / extract_sha256 of the decompressed image",
    got.get("os_list", [{}])[0].get("extract_size") == len(raw)
    and got["os_list"][0].get("extract_sha256") == hashlib.sha256(raw).hexdigest())
@@ -113,6 +113,74 @@ try:
     ok("M-7: second stream cut short -> clean refusal", rc != 0 and not os.path.exists(out5))
 except Exception:
     ok("M-7: second stream cut short -> clean refusal", False)
+
+# 9 Dec 2026: a custom list replaces Imager's own, and Imager's Device page is filled from the
+# list's top-level "imager.devices". Without it the owner has no device to pick.
+o8 = copy.deepcopy(o3)
+open(img, "wb").write(xz)
+o8["boards"] = ["Raspberry Pi 4", "Raspberry Pi 5"]
+json.dump(o8, open(pj, "w"))
+out6 = os.path.join(d, "dev.json")
+rc = M.main([pj, img, out6])
+g6 = json.load(open(out6)) if os.path.exists(out6) else {}
+devs = g6.get("imager", {}).get("devices", [])
+ok("devices: list carries imager.devices (and nothing else under imager)",
+   rc == 0 and sorted(g6) == ["imager", "os_list"] and list(g6.get("imager", {})) == ["devices"])
+ok("devices: Pi 4 + Pi 5 named as Imager names them",
+   [x.get("name") for x in devs] == ["Raspberry Pi 4", "Raspberry Pi 5"])
+ok("devices: every OS tag is on a listed device",
+   bool(devs) and all(any(t in x.get("tags", []) for x in devs) for t in g6["os_list"][0]["devices"]))
+ok("devices: tags, description, icon, matching_type as in Imager's own list",
+   len(devs) == 2 and devs[0].get("tags") == ["pi4-64bit", "pi4-32bit"] and devs[1].get("tags") == ["pi5-64bit", "pi5-32bit"]
+   and devs[0].get("matching_type") == "inclusive" and devs[1].get("matching_type") == "exclusive"
+   and all(x.get("icon", "").startswith("https://downloads.raspberrypi.com/imager/icons/") for x in devs)
+   and all(x.get("description") for x in devs))
+try:
+    jsonschema.validate(g6, SCHEMA)
+    ok("devices: whole list validates (imager block included)", True)
+except jsonschema.ValidationError:
+    ok("devices: whole list validates (imager block included)", False)
+o9 = copy.deepcopy(o3)
+json.dump(o9, open(pj, "w"))
+out7 = os.path.join(d, "dev4.json")
+M.main([pj, img, out7])
+g7 = json.load(open(out7)) if os.path.exists(out7) else {}
+ok("devices: Pi 4 only release lists only the Pi 4",
+   [x.get("name") for x in g7.get("imager", {}).get("devices", [])] == ["Raspberry Pi 4"])
+
+# --local: a test list for an image not released yet. The image stays on this computer
+# (file:// address). Opened in Imager 2 via App Options, Content Repository, Use custom file.
+lim = os.path.join(d, "pilnk-sterile.img.xz")
+open(lim, "wb").write(xz)
+lout = os.path.join(d, "pilnk-test.rpi-imager-manifest")
+rc = M.main(["--local", lim, lout])
+gl = json.load(open(lout)) if os.path.exists(lout) else {"os_list": [{}]}
+le = gl["os_list"][0]
+ok("--local: rc 0, writes the manifest", rc == 0 and os.path.exists(lout))
+ok("--local: url is this file as file://", le.get("url") == "file://" + os.path.abspath(lim))
+ok("--local: sizes + sha measured from the file",
+   le.get("image_download_size") == len(xz) and le.get("image_download_sha256") == hashlib.sha256(xz).hexdigest()
+   and le.get("extract_size") == len(raw) and le.get("extract_sha256") == hashlib.sha256(raw).hexdigest())
+ok("--local: Pi 4 + Pi 5, cloudinit-rpi, Imager devices included",
+   le.get("devices") == ["pi4-64bit", "pi5-64bit"] and le.get("init_format") == "cloudinit-rpi"
+   and [x.get("name") for x in gl.get("imager", {}).get("devices", [])] == ["Raspberry Pi 4", "Raspberry Pi 5"])
+ok("--local: says it is a test build, dated YYYY-MM-DD",
+   "test" in le.get("description", "").lower() and len(le.get("release_date", "")) == 10
+   and le["release_date"][4] == "-" and le["release_date"][7] == "-")
+try:
+    jsonschema.validate(gl, SCHEMA)
+    ok("--local: validates", True)
+except jsonschema.ValidationError:
+    ok("--local: validates", False)
+bad = os.path.join(d, "pilnk-test.json")
+ok("--local: refuses an output that is not .rpi-imager-manifest (no file written)",
+   M.main(["--local", lim, bad]) != 0 and not os.path.exists(bad))
+open(lim, "wb").write(xz[: len(xz) // 2])
+lout2 = os.path.join(d, "cut.rpi-imager-manifest")
+ok("--local: refuses a cut-short image (no file written)",
+   M.main(["--local", lim, lout2]) != 0 and not os.path.exists(lout2))
+ok("--local: refuses a missing image (no file written)",
+   M.main(["--local", os.path.join(d, "nope.img.xz"), lout2]) != 0 and not os.path.exists(lout2))
 
 print("---- %d failed" % FAILS)
 sys.exit(1 if FAILS else 0)

@@ -303,16 +303,39 @@ Expect: no test nodes left in your node list.
 
 ## 10. Raspberry Pi Imager list
 
-After the release is published (the `.img.xz` is on the GitHub Release and `https://pilnk.io/pilnk-os.json`
-names it), make the list Raspberry Pi Imager reads. Owners who use Imager 2.0 or newer add
-`https://pilnk.io/imager/os_list.json` once, then pick PiLNK OS and fill in Imager's settings screen
-(Wi-Fi, user, SSH, host name, time zone); PiLNK OS applies those settings on its first boot.
+Owners who use Raspberry Pi Imager 2.0 or newer can write PiLNK OS from Imager and fill in its settings
+(Wi-Fi, user, SSH, host name, time zone); PiLNK OS applies those settings on its first boot. Imager 1.x
+does not handle these settings: it is not supported. The script is in the laptop's clone of `main`
+(section 7).
 
-**Laptop**, in the folder that holds the released `.img.xz`:
+**Before the release: test an Imager card.** **Laptop**, in the folder that holds the tested image:
+
+```
+python3 ~/pilnk-main/image/make-imager-list.py --local pilnk-sterile.img.xz pilnk-test.rpi-imager-manifest
+```
+
+Expect: "wrote pilnk-test.rpi-imager-manifest: PiLNK OS test build (not a release), ...". The list points
+at the image on this laptop (a `file://` path), so it only works here: **never publish it**.
+
+In Imager: **App Options** (bottom left), next to **Content Repository** select **Edit**, **Use custom file**,
+pick `pilnk-test.rpi-imager-manifest`, then **Apply & Restart**. Imager goes back to the **Device** tab:
+pick the Pi, then PiLNK OS, then the card, and fill in the settings: Wi-Fi, a user with a password,
+SSH by password. Write the card, put it in the Pi, power on.
+
+- [ ] The Pi joins the Wi-Fi set in Imager (no `PiLNK-Setup` hotspot).
+- [ ] `ssh <user>@<host name>.local` asks for the password set in Imager and logs in.
+- [ ] The host name and time zone are the ones set in Imager.
+- [ ] The dashboard opens and the pairing code shows.
+
+Afterwards, put Imager back on its own list: **App Options**, **Content Repository**, **Edit**,
+**Raspberry Pi (default)**, **Apply & Restart**.
+
+**After the release is published** (the `.img.xz` is on the GitHub Release and `https://pilnk.io/pilnk-os.json`
+names it), make the public list. **Laptop**, in the folder that holds the released `.img.xz`:
 
 ```
 curl -fsSLo pilnk-os.json https://pilnk.io/pilnk-os.json
-python3 ~/pilnk/image/make-imager-list.py pilnk-os.json PiLNK-OS-<version>.img.xz os_list.json
+python3 ~/pilnk-main/image/make-imager-list.py pilnk-os.json PiLNK-OS-<version>.img.xz os_list.json
 ```
 
 Expect: "wrote os_list.json: PiLNK OS <version>, ... bytes extracted, sha256 ...". It refuses (and writes
@@ -320,4 +343,5 @@ nothing) if the `.img.xz` is not the exact file `pilnk-os.json` describes, if th
 released, or if `pilnk-os.json` lists a board it does not know.
 
 Put `os_list.json` on pilnk.io at `public_html/imager/os_list.json` (sitegit commit), then open
-`https://pilnk.io/imager/os_list.json` and check it shows the new version.
+`https://pilnk.io/imager/os_list.json` and check it shows the new version. Owners add that address once
+in Imager (**App Options**, **Content Repository**, **Edit**, **Use custom URL**).

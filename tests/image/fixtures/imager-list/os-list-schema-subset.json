@@ -1,25 +1,161 @@
 {
-  "$comment": "Subset of rpi-imager doc/json-schema/os-list-schema.json (main, fetched 3 Dec 2026): the OS entry form only.",
+  "$comment": "Subset of rpi-imager doc/json-schema/os-list-schema.json (main, fetched 3 Dec 2026; imager block re-fetched 9 Dec 2026): the OS entry form and the imager.devices form.",
   "$schema": "http://json-schema.org/draft-07/schema",
   "type": "object",
-  "required": ["os_list"],
+  "required": [
+    "os_list"
+  ],
   "additionalProperties": false,
   "properties": {
-    "imager": {"type": "object"},
+    "imager": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "latest_version": {
+          "type": "string"
+        },
+        "refresh_interval_minutes": {
+          "type": "integer"
+        },
+        "refresh_jitter_minutes": {
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        },
+        "default_os": {
+          "type": "string"
+        },
+        "embedded_default_os": {
+          "type": "string"
+        },
+        "embedded_default_destination": {
+          "type": "string"
+        },
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "description",
+              "tags"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "icon": {
+                "type": "string"
+              },
+              "tags": {
+                "type": "array"
+              },
+              "matching_type": {
+                "type": "string"
+              },
+              "architecture": {
+                "type": "string"
+              },
+              "capabilities": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "i2c",
+                    "spi",
+                    "onewire",
+                    "serial",
+                    "serial_on_console_only",
+                    "usb_otg"
+                  ]
+                }
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      }
+    },
     "os_list": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["name", "description", "icon", "url", "extract_size", "extract_sha256",
-                     "image_download_size", "release_date", "devices"],
+        "required": [
+          "name",
+          "description",
+          "icon",
+          "url",
+          "extract_size",
+          "extract_sha256",
+          "image_download_size",
+          "release_date",
+          "devices"
+        ],
         "properties": {
-          "name": {"type": "string"}, "description": {"type": "string"}, "icon": {"type": "string"},
-          "url": {"type": "string"}, "extract_size": {"type": "integer"}, "extract_sha256": {"type": "string"},
-          "image_download_size": {"type": "integer"}, "release_date": {"type": "string"},
-          "init_format": {"type": "string", "enum": ["", "systemd", "cloudinit", "cloudinit-rpi", "rpi-preseed", "none"]},
-          "devices": {"type": "array"}, "website": {"type": "string"}, "architecture": {"type": "string"},
-          "capabilities": {"type": "array", "items": {"type": "string",
-            "enum": ["rpi_connect", "secure_boot", "passwordless_sudo", "i2c", "spi", "onewire", "serial", "usb_otg"]}}
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "extract_size": {
+            "type": "integer"
+          },
+          "extract_sha256": {
+            "type": "string"
+          },
+          "image_download_size": {
+            "type": "integer"
+          },
+          "release_date": {
+            "type": "string"
+          },
+          "init_format": {
+            "type": "string",
+            "enum": [
+              "",
+              "systemd",
+              "cloudinit",
+              "cloudinit-rpi",
+              "rpi-preseed",
+              "none"
+            ]
+          },
+          "devices": {
+            "type": "array"
+          },
+          "website": {
+            "type": "string"
+          },
+          "architecture": {
+            "type": "string"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "rpi_connect",
+                "secure_boot",
+                "passwordless_sudo",
+                "i2c",
+                "spi",
+                "onewire",
+                "serial",
+                "usb_otg"
+              ]
+            }
+          }
         },
         "additionalProperties": true
       }

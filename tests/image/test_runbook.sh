@@ -70,3 +70,15 @@ S10=$(sec 10)
 ok "Imager list: section 10 runs make-imager-list.py" 'has "$S10" "make-imager-list\.py"'
 ok "Imager list: section 10 publishes pilnk.io/imager/os_list.json" 'has "$S10" "pilnk\.io/imager/os_list\.json"'
 ok "Imager list: section 10 says Imager 2.0 or newer" 'has "$S10" "Imager 2"'
+# 9 Dec 2026: the laptop's clone is ~/pilnk-main (section 7), not ~/pilnk (the build card's)
+ok "9 Dec: section 10 runs the script from the laptop clone ~/pilnk-main" \
+   'has "$S10" "python3 ~/pilnk-main/image/make-imager-list\.py" && ! has "$S10" "python3 ~/pilnk/image/"'
+# 9 Dec 2026: an Imager card is tested before anything is published (#829, menus checked on Imager 2)
+ok "9 Dec: section 10 tests an Imager card first with a local list (--local, .rpi-imager-manifest)" \
+   'has "$S10" "--local" && has "$S10" "\.rpi-imager-manifest"'
+ok "9 Dec: section 10 says how to open the test list in Imager (App Options, Content Repository, Use custom file)" \
+   'has "$S10" "App Options" && has "$S10" "Content Repository" && has "$S10" "Use custom file"'
+ok "9 Dec: section 10 says the test list is never published and how to go back to Imager's own list" \
+   'has "$S10" "never (publish|put)" && has "$S10" "Raspberry Pi \(default\)"'
+ok "9 Dec: section 10 lists the Imager card checks (Wi-Fi, SSH by password, host name)" \
+   'has "$S10" "\[ \].*Wi-Fi" && has "$S10" "\[ \].*ssh" && has "$S10" "\[ \].*host name"'
