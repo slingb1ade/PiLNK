@@ -3136,6 +3136,13 @@ CAPSULE_RESUMED  = threading.Event()   # set once active.json is reloaded — th
                                        # switch off a radio a resumed capsule still needs
 _CAPSULE_ID_RE   = re.compile(r'^[0-9A-F]{6}-\d{8}-\d{6}$')
 _CAPSULE_HEX_RE  = re.compile(r'^[0-9A-F]{6}$')
+# Squawk-code rules (MME1, thread 53 #549): record any aircraft that shows a code.
+_CAPSULE_SQ_RE     = re.compile(r'^[0-7]{4}$')     # 4 digits, each 0-7
+CAPSULE_SQ_CONFIRM = 4         # the code must show on readings this many seconds apart first
+CAPSULE_SQ_BUSY    = ('7000', '2000', '1200', '1000')   # squawked by most light aircraft (1000: Mode S IFR in Europe): warn first
+CAPSULE_SQ_NAMES   = {'7700': 'emergency', '7600': 'radio failure', '7500': 'hijack'}
+CAPSULE_LEAD_SEC   = 600       # a squawk capsule starts with this much of the map trail in front
+CAPSULE_SQ_PENDING = {}        # hex -> (squawk, first seen): the two-reading check
 
 def _cap_path(name):
     return os.path.join(CAPSULE_DIR, name)
@@ -3162,9 +3169,10 @@ def _cap_rules():
     r = _cap_load_json('rules.json', [])
     return r if isinstance(r, list) else []
 
-def _cap_rule_match(rules, hx, flight):
+def _cap_rule_match(rules, hx, flight, squawk=None):
     """The first rule that matches this aircraft, or None. Returns the RULE (not
-    True) so the caller can read its options — `wake` since v1.5.26."""
+    True) so the caller can read its options — `wake` since v1.5.26. The aircraft's
+    own rule (hex or callsign) wins over a squawk rule, so ITS 📻 and 📡 apply."""
     fl = (flight or '').upper()
     for r in rules:
         if (r.get('hex') or '').upper() == hx:
@@ -3172,7 +3180,59 @@ def _cap_rule_match(rules, hx, flight):
         cs = (r.get('callsign') or '').upper()
         if cs and fl.startswith(cs):
             return r
+    sq = str(squawk or '')
+    if sq:
+        for r in rules:
+            if r.get('squawk') and r.get('squawk') == sq:
+                return r
     return None
+
+def _cap_sq_ready(hx, sq, now):
+    """Two-reading check for a squawk rule: True once this aircraft has shown `sq`
+    on readings at least CAPSULE_SQ_CONFIRM s apart. The recorder drops the entry
+    when a pass does not see the aircraft on a squawk rule, so a code that shows
+    and goes, or an aircraft that drops out, starts the count again."""
+    p = CAPSULE_SQ_PENDING.get(hx)
+    if not p or p[0] != sq:
+        CAPSULE_SQ_PENDING[hx] = (sq, now)
+        return False
+    if now - p[1] >= CAPSULE_SQ_CONFIRM:
+        CAPSULE_SQ_PENDING.pop(hx, None)
+        return True
+    return False
+
+def _cap_lead_in(hx, now):
+    """The last CAPSULE_LEAD_SEC of this aircraft's map trail (10 s fixes, no
+    audio) as capsule points marked pre=1, oldest first."""
+    import math   # not imported at module level in app.py
+    with TRAIL_LOCK:
+        trail = list(TRAIL_HISTORY.get(hx.lower()) or TRAIL_HISTORY.get(hx) or ())
+    keep = []
+    for p in trail:
+        t, lat, lon = p.get('t'), p.get('lat'), p.get('lon')
+        if not all(isinstance(v, (int, float)) for v in (t, lat, lon)):
+            continue
+        if now - CAPSULE_LEAD_SEC <= t < now:
+            keep.append(p)
+    keep.sort(key=lambda q: q['t'])
+    out = []
+    for p in keep:
+        lat, lon = round(p['lat'], 5), round(p['lon'], 5)
+        if out and out[-1]['lat'] == lat and out[-1]['lon'] == lon:
+            continue                             # the trail repeats a stale fix: not a move
+        alt = p.get('alt_baro')
+        pt = {'t': round(p['t'], 1), 'lat': lat, 'lon': lon,
+              # the trail stores a missing altitude as 0: say "unknown", not 0 ft
+              'alt': 0 if alt == 'ground' else (alt if isinstance(alt, (int, float)) and alt else None),
+              'vr': p.get('baro_rate'), 'fl': (p.get('flight') or '').strip(), 'pre': 1}
+        if alt == 'ground':
+            pt['gnd'] = 1
+        if out:                                  # the trail has no track: heading from the last fix
+            a = out[-1]
+            dx = (lon - a['lon']) * math.cos(math.radians((lat + a['lat']) / 2))
+            pt['trk'] = int(round(math.degrees(math.atan2(dx, lat - a['lat'])))) % 360
+        out.append(pt)
+    return out
 
 def _cap_read_points(cid):
     pts = []
@@ -3193,7 +3253,7 @@ def _cap_read_points(cid):
 def _cap_save_active():
     _cap_save_json('active.json', CAPSULE_ACTIVE)
 
-def _cap_start(hx, auto=False, flight='', wake=False, freq_hz=None):
+def _cap_start(hx, auto=False, flight='', wake=False, freq_hz=None, squawk=None, lead=None):
     """Begin a capsule. Caller holds CAPSULE_LOCK. `wake`: the rule that started it
     lets it switch the radio on (v1.5.26, opt-in per rule). `freq_hz`: the frequency
     that rule wants when it is the one switching the radio on (v1.5.28)."""
@@ -3205,9 +3265,19 @@ def _cap_start(hx, auto=False, flight='', wake=False, freq_hz=None):
         'auto': bool(auto), 'flight': flight, 'reg': db.get('r', ''), 'type': db.get('t', ''),
         'points': 0, 'wake': bool(wake),
     })
+    if squawk:                                   # started by a squawk rule (MME1, thread 53 #549)
+        meta = _cap_load_json(cid + '.json', {})
+        meta['squawk'] = squawk
+        _cap_save_json(cid + '.json', meta)
+    if lead:                                     # the map trail's last 10 min, in front of the live points
+        with open(_cap_path(cid + '.jsonl'), 'a') as f:
+            for p in lead:
+                f.write(json.dumps(p, separators=(',', ':')) + '\n')
     CAPSULE_ACTIVE[hx] = {'id': cid, 'started': now, 'last_seen': now, 'auto': bool(auto),
-                          'points': 0, 'flight': flight, 'wake': bool(wake),
+                          'points': len(lead or []), 'flight': flight, 'wake': bool(wake),
                           'freq_hz': int(freq_hz) if freq_hz else None}
+    if squawk:
+        CAPSULE_ACTIVE[hx]['squawk'] = squawk
     _cap_save_active()
     logging.info('[capsule] started %s (%s)', cid, 'auto' if auto else 'manual')
     return CAPSULE_ACTIVE[hx]
@@ -3325,6 +3395,7 @@ def capsule_recorder():
             now = time.time()
             with CAPSULE_LOCK:
                 seen_now = set()
+                sq_seen = set()                       # aircraft on a squawk rule this pass
                 for a in ac:
                     hx = (a.get('hex') or '').upper().strip()
                     if not _CAPSULE_HEX_RE.match(hx):
@@ -3338,10 +3409,17 @@ def capsule_recorder():
                     if hx in CAPSULE_SUPPRESS:
                         CAPSULE_SUPPRESS[hx] = now    # still overhead after a manual stop
                     if hx not in CAPSULE_ACTIVE:
-                        rule = _cap_rule_match(rules, hx, flight) if (rules and hx not in CAPSULE_SUPPRESS) else None
+                        rule = (_cap_rule_match(rules, hx, flight, a.get('squawk'))
+                                if (rules and hx not in CAPSULE_SUPPRESS) else None)
+                        sq = rule.get('squawk') if rule else None
+                        if sq:
+                            sq_seen.add(hx)
+                            if not _cap_sq_ready(hx, sq, now):
+                                continue                  # wait for the second reading
                         if rule:
                             _cap_start(hx, auto=True, flight=flight, wake=bool(rule.get('wake')),
-                                       freq_hz=rule.get('freq_hz'))
+                                       freq_hz=rule.get('freq_hz'), squawk=sq,
+                                       lead=_cap_lead_in(hx, now) if sq else None)
                         else:
                             continue
                     c = CAPSULE_ACTIVE[hx]
@@ -3369,6 +3447,9 @@ def capsule_recorder():
                         _cap_finish(hx, 'left coverage')
                     elif now - c['started'] > CAPSULE_MAX_SEC:
                         _cap_finish(hx, 'max length')
+                for hx in list(CAPSULE_SQ_PENDING):
+                    if hx not in sq_seen:
+                        del CAPSULE_SQ_PENDING[hx]    # gone, or the code changed: count again
                 for hx in list(CAPSULE_SUPPRESS):
                     if now - CAPSULE_SUPPRESS[hx] > CAPSULE_GAP:
                         del CAPSULE_SUPPRESS[hx]      # it has left — auto may record its next visit
@@ -3381,7 +3462,8 @@ def capsule_recorder():
 def _cap_public(hx, c):
     return {'hex': hx, 'id': c['id'], 'started': c['started'], 'last_seen': c['last_seen'],
             'auto': c['auto'], 'points': c['points'], 'flight': c.get('flight', ''),
-            'audio': CAPSULE_AUDIO_STATE.get('state', 'idle'), 'wake': bool(c.get('wake'))}
+            'audio': CAPSULE_AUDIO_STATE.get('state', 'idle'), 'wake': bool(c.get('wake')),
+            'squawk': c.get('squawk') or ''}
 
 @app.route('/api/capsules', methods=['GET'])
 def api_capsules():
@@ -3435,6 +3517,15 @@ def api_capsule_rules():
     hx = str(body.get('hex') or '').upper().strip()
     cs = str(body.get('callsign') or '').upper().strip()
     label = str(body.get('label') or '').strip()[:40]
+    sq = str(body.get('squawk') if body.get('squawk') is not None else '').strip()
+    if sq:
+        # Squawk-code rule (MME1, thread 53 #549): any aircraft showing this code.
+        if not _CAPSULE_SQ_RE.match(sq):
+            return jsonify({'ok': False, 'error': 'bad squawk',
+                            'message': 'A squawk code is 4 digits, each 0 to 7.'}), 400
+        if hx or cs or body.get('reg'):
+            return jsonify({'ok': False, 'error': 'one kind per rule',
+                            'message': 'A squawk rule is on its own: no hex, callsign or registration.'}), 400
     # v1.5.27 (MME1, thread 75): add an aircraft BEFORE it ever shows up, by its
     # registration. Resolved to a hex here, against this node's aircraft database,
     # because hex is what a rule matches on (it survives callsign changes). Compared
@@ -3473,8 +3564,8 @@ def api_capsule_rules():
         return jsonify({'ok': False, 'error': 'bad hex'}), 400
     if cs and not re.match(r'^[A-Z0-9]{2,8}$', cs):
         return jsonify({'ok': False, 'error': 'bad callsign'}), 400
-    if not hx and not cs:
-        return jsonify({'ok': False, 'error': 'hex or callsign required'}), 400
+    if not hx and not cs and not sq:
+        return jsonify({'ok': False, 'error': 'hex, callsign or squawk required'}), 400
     if action == 'add' and hx and not label:
         # Typed in by hex (v1.5.27): name it from the database so the list reads
         # "ZK-IPC B429", not a bare code — the card's ⟳ AUTO always sends a label.
@@ -3483,6 +3574,13 @@ def api_capsule_rules():
         label = ' '.join(x for x in (e.get('r', ''), e.get('t', '')) if x)[:40] or hx
     if action not in ('add', 'remove', 'wake', 'freq'):
         return jsonify({'ok': False, 'error': 'action must be add, remove, wake or freq'}), 400
+    if action == 'add' and sq:
+        if sq in CAPSULE_SQ_BUSY and not body.get('confirm'):
+            return jsonify({'ok': False, 'error': 'busy_code',
+                            'message': 'Most light aircraft squawk ' + sq + ', so this would record '
+                                       'almost every one of them. Save it anyway?'}), 409
+        if not label:
+            label = 'Squawk ' + sq + (' · ' + CAPSULE_SQ_NAMES[sq] if sq in CAPSULE_SQ_NAMES else '')
     freq_hz = None
     if action == 'freq':
         # v1.5.28 (AJ: PLC1 talks to Tower on 118.7 while the radio sat on Approach
@@ -3498,7 +3596,8 @@ def api_capsule_rules():
                 return jsonify({'ok': False, 'error': 'airband is 118.000 to 137.000 MHz'}), 400
             freq_hz = int(round(mhz * 1e6))
     def _same(r):
-        return (hx and (r.get('hex') or '').upper() == hx) or (cs and (r.get('callsign') or '').upper() == cs)
+        return ((hx and (r.get('hex') or '').upper() == hx) or (cs and (r.get('callsign') or '').upper() == cs)
+                or (sq and (r.get('squawk') or '') == sq))
     with CAPSULE_LOCK:
         if action == 'freq':
             rules = _cap_rules()
@@ -3512,7 +3611,7 @@ def api_capsule_rules():
                     r.pop('freq_hz', None)
             _cap_save_json('rules.json', rules)
             for ahx, c in CAPSULE_ACTIVE.items():
-                if c.get('auto') and _cap_rule_match(hit, ahx, c.get('flight')):
+                if c.get('auto') and _cap_rule_match(hit, ahx, c.get('flight'), c.get('squawk')):
                     c['freq_hz'] = freq_hz
             _cap_save_active()
             return jsonify({'ok': True, 'rules': rules})
@@ -3532,7 +3631,7 @@ def api_capsule_rules():
             # An aircraft already being recorded under this rule follows the change now,
             # not on its next visit — unticking must stop it holding the radio on.
             for ahx, c in CAPSULE_ACTIVE.items():
-                if c.get('auto') and _cap_rule_match(hit, ahx, c.get('flight')):
+                if c.get('auto') and _cap_rule_match(hit, ahx, c.get('flight'), c.get('squawk')):
                     c['wake'] = bool(body.get('on'))
             _cap_save_active()
             return jsonify({'ok': True, 'rules': rules})
@@ -3544,6 +3643,8 @@ def api_capsule_rules():
                 rule['hex'] = hx
             if cs:
                 rule['callsign'] = cs
+            if sq:
+                rule['squawk'] = sq
             if reg_found:
                 rule['reg'] = reg_found
             if body.get('wake') or any(r.get('wake') for r in old):

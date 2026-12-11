@@ -41,7 +41,10 @@ var capState = { active: {}, rules: [], list: [], skew: 0, woken: false };
     '#capAddForm select,#capAddForm input[type=text]{background:var(--bg-deep);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:inherit;font-size:0.6rem;padding:3px 5px;}',
     '#capAddForm input[type=text]{flex:1;min-width:90px;text-transform:uppercase;}',
     '#capAddMsg{font-size:0.6rem;padding:2px 4px 6px;min-height:0.8rem;}',
-    '#capAddMsg button{background:var(--bg-deep);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:inherit;font-size:0.58rem;padding:2px 6px;margin:2px 4px 0 0;cursor:pointer;}'
+    '#capAddMsg button{background:var(--bg-deep);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:inherit;font-size:0.58rem;padding:2px 6px;margin:2px 4px 0 0;cursor:pointer;}',
+    '#capSqPicks{display:none;gap:4px;flex-wrap:wrap;padding:0 4px 6px;}',
+    '#capSqPicks.on{display:flex;}',
+    '#capSqPicks button{background:var(--bg-deep);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:inherit;font-size:0.58rem;padding:2px 6px;cursor:pointer;}'
   ].join('\n');
   document.head.appendChild(s);
 })();
@@ -134,7 +137,8 @@ function renderCapsulePanel(){
   act.innerHTML = hxs.map(function(hx){
     var c = capState.active[hx];
     return '<div class="cap-row"><span class="cap-dot"></span><b>' + capEsc(c.flight || hx) + '</b>' +
-      '<span class="cap-dim">' + capEsc(hx) + (c.auto ? ' · auto' : '') + capAudioTag(c.audio) + '</span>' +
+      '<span class="cap-dim">' + capEsc(hx) + (c.auto ? ' · auto' : '') + (c.squawk ? ' · sq ' + capEsc(c.squawk) : '') +
+        capAudioTag(c.audio) + '</span>' +
       '<span class="cap-right"><span class="cap-dim cap-el" data-st="' + c.started + '" data-pts="' + c.points + '">' +
         capFmtDur(capNow() - c.started) + ' · ' + c.points + ' pts</span>' +
       '<button onclick="capReplay(\'' + c.id + '\')">▶ View</button>' +
@@ -146,6 +150,7 @@ function renderCapsulePanel(){
     return '<div class="cap-row"><b>' + capEsc(name) + '</b>' +
       '<span class="cap-dim">' + when.toLocaleDateString() + ' ' + when.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) +
       ' · ' + capFmtDur(m.duration) + ' · ' + capAltTxt(m.min_alt) + '–' + capAltTxt(m.max_alt) + (m.auto ? ' · auto' : '') +
+      (m.squawk ? ' · sq ' + capEsc(m.squawk) : '') +
       ((m.audio && m.audio.length) ? ' · 🔊' : '') + '</span>' +
       '<span class="cap-right"><button onclick="capReplay(\'' + m.id + '\')">▶ Replay</button>' +
       '<a href="/api/capsules/' + m.id + '/kml" download>KML</a>' +
@@ -153,8 +158,8 @@ function renderCapsulePanel(){
   }).join('') : '<div class="cap-empty">No capsules yet. Open a plane and hit ● REC, or tap ⟳ AUTO to record it every time it flies.</div>';
   capEnsureAddForm(rl);
   rl.innerHTML = capState.rules.length ? capState.rules.map(function(r){
-    var key = r.hex ? r.hex : ('callsign ' + (r.callsign || '') + '…');
-    var hxA = capEsc(r.hex || ''), csA = capEsc(r.callsign || '');
+    var key = r.squawk ? ('squawk ' + r.squawk) : r.hex ? r.hex : ('callsign ' + (r.callsign || '') + '…');
+    var hxA = capEsc(r.hex || ''), csA = capEsc(r.callsign || ''), sqA = capEsc(r.squawk || '');
     // v1.5.26 (MME1): per-rule opt-in. Off by default; the tooltip says exactly what it does.
     var wakeTip = r.wake
       ? 'ON: when this aircraft arrives, the radio is switched on to record ATC with it, and switched back off afterwards (unless you pressed LISTEN meanwhile). Pressing STOP cancels it for that visit. Click to turn off.'
@@ -162,26 +167,26 @@ function renderCapsulePanel(){
     return '<div class="cap-row"><b>' + capEsc(r.label || key) + '</b><span class="cap-dim">' + capEsc(key) + '</span>' +
       '<span class="cap-right">' +
       '<button title="' + capEsc(wakeTip) + '" style="opacity:' + (r.wake ? '1' : '0.6') + '" ' +
-        'onclick="capRuleWake(\'' + hxA + '\',\'' + csA + '\',' + (r.wake ? 'false' : 'true') + ')">📻 ' + (r.wake ? 'Wakes radio ✓' : 'Wake radio') + '</button>' +
+        'onclick="capRuleWake(\'' + hxA + '\',\'' + csA + '\',' + (r.wake ? 'false' : 'true') + ',\'' + sqA + '\')">📻 ' + (r.wake ? 'Wakes radio ✓' : 'Wake radio') + '</button>' +
       // v1.5.28: the frequency a 📻 rule tunes to when IT switches the radio on (only then).
       (r.wake ? '<button title="' + capEsc(r.freq_hz
             ? 'When this rule switches the radio on, it tunes to ' + capMHz(r.freq_hz) + ' first, and puts the old frequency back when it switches off. If someone is already listening it never retunes. Click to change or clear.'
             : 'Records whatever frequency the radio is on. Click to set one for this aircraft, e.g. the Tower frequency it talks on.') +
-          '" onclick="capRuleFreq(\'' + hxA + '\',\'' + csA + '\',' + (r.freq_hz || 0) + ')">📡 ' +
+          '" onclick="capRuleFreq(\'' + hxA + '\',\'' + csA + '\',' + (r.freq_hz || 0) + ',\'' + sqA + '\')">📡 ' +
           (r.freq_hz ? capMHz(r.freq_hz) : 'any freq') + '</button>' : '') +
-      '<button onclick="capRuleRemove(\'' + hxA + '\',\'' + csA + '\')">✕ Remove</button></span></div>';
+      '<button onclick="capRuleRemove(\'' + hxA + '\',\'' + csA + '\',\'' + sqA + '\')">✕ Remove</button></span></div>';
   }).join('') : '<div class="cap-empty">Nothing on auto. Add an aircraft above, or open a plane’s card and tap ⟳ AUTO.</div>';
   if (sum) sum.textContent = capState.list.length + ' saved' + (hxs.length ? ' · ' + hxs.length + ' recording' : '');
 }
 function capStop(hx){ capPost('/api/capsules/stop', {hex: hx}).then(loadCapsules).catch(function(){}); }
-function capRuleRemove(hx, cs){ capPost('/api/capsules/rules', {action: 'remove', hex: hx, callsign: cs}).then(loadCapsules).catch(function(){}); }
-function capRuleWake(hx, cs, on){ capPost('/api/capsules/rules', {action: 'wake', hex: hx, callsign: cs, on: !!on}).then(loadCapsules).catch(function(){}); }
-function capRuleFreq(hx, cs, curHz){
+function capRuleRemove(hx, cs, sq){ capPost('/api/capsules/rules', {action: 'remove', hex: hx, callsign: cs, squawk: sq || ''}).then(loadCapsules).catch(function(){}); }
+function capRuleWake(hx, cs, on, sq){ capPost('/api/capsules/rules', {action: 'wake', hex: hx, callsign: cs, squawk: sq || '', on: !!on}).then(loadCapsules).catch(function(){}); }
+function capRuleFreq(hx, cs, curHz, sq){
   var cur = curHz ? (curHz / 1e6).toFixed(3) : '';
   var v = prompt('Frequency for this aircraft, in MHz (e.g. 118.7 for Auckland Tower).\n' +
                  'Used only when this rule switches the radio on itself. Leave blank to record whatever the radio is on.', cur);
   if (v === null) return;                                   // cancelled
-  capPost('/api/capsules/rules', {action: 'freq', hex: hx, callsign: cs, mhz: v.trim()})
+  capPost('/api/capsules/rules', {action: 'freq', hex: hx, callsign: cs, squawk: sq || '', mhz: v.trim()})
     .then(function(j){ if (j && j.ok === false) alert(j.error || 'Could not set the frequency'); loadCapsules(); })
     .catch(function(){});
 }
@@ -191,28 +196,40 @@ function capRuleFreq(hx, cs, curHz){
 // (looked up to a hex on the node), by hex, or by callsign prefix. Built once and
 // placed above the rules list; renderCapsulePanel only rewrites the list itself,
 // so whatever is being typed survives the 10 s refresh.
-var CAP_ADD_HINT = { reg: 'e.g. ZK-IPC or G-ABCD', hex: 'e.g. C81D5A', callsign: 'e.g. PLC (matches PLC1, PLC2…)' };
+var CAP_ADD_HINT = { reg: 'e.g. ZK-IPC or G-ABCD', hex: 'e.g. C81D5A', callsign: 'e.g. PLC (matches PLC1, PLC2…)',
+                     squawk: 'e.g. 7700, or tap one below' };
+// Squawk-code rules (MME1, thread 53 #549): any aircraft showing the code is recorded.
+var CAP_SQ_PICKS = [['7700', 'emergency'], ['7600', 'radio failure'], ['7500', 'hijack']];
 function capEnsureAddForm(rl){
   if (document.getElementById('capAddForm')) return;
   var f = document.createElement('div');
   f.id = 'capAddForm'; f.className = 'cap-row'; f.style.borderBottom = 'none';
   f.innerHTML =
     '<select id="capAddKind" onchange="capAddKindChanged()" title="What you are typing in">' +
-      '<option value="reg">Registration</option><option value="hex">Hex code</option><option value="callsign">Callsign</option></select>' +
+      '<option value="reg">Registration</option><option value="hex">Hex code</option><option value="callsign">Callsign</option>' +
+      '<option value="squawk">Squawk code</option></select>' +
     '<input type="text" id="capAddVal" maxlength="12" placeholder="' + CAP_ADD_HINT.reg + '" ' +
       'onkeydown="if(event.key===\'Enter\')capRuleAddManual()">' +
     '<label title="Also switch the radio on to record ATC when it arrives (see 📻 on each rule)" style="display:flex;align-items:center;gap:2px;cursor:pointer;">' +
       '<input type="checkbox" id="capAddWake">📻</label>' +
     '<button onclick="capRuleAddManual()">+ Add</button>';
   var m = document.createElement('div'); m.id = 'capAddMsg'; m.className = 'cap-dim';
+  var q = document.createElement('div'); q.id = 'capSqPicks';
+  q.innerHTML = CAP_SQ_PICKS.map(function(p){
+    return '<button data-sq="' + p[0] + '" title="Record any aircraft that squawks ' + p[0] + '" ' +
+      'onclick="capRuleAddSquawk(\'' + p[0] + '\')">' + p[0] + ' · ' + p[1] + '</button>';
+  }).join('');
   rl.parentNode.insertBefore(f, rl);
+  rl.parentNode.insertBefore(q, rl);
   rl.parentNode.insertBefore(m, rl);
 }
 function capAddKindChanged(){
   var k = document.getElementById('capAddKind').value, v = document.getElementById('capAddVal');
   if (v) v.placeholder = CAP_ADD_HINT[k] || '';
+  var q = document.getElementById('capSqPicks'); if (q) q.classList.toggle('on', k === 'squawk');
   capAddMsg('');
 }
+function capRuleAddSquawk(sq){ document.getElementById('capAddVal').value = sq; capRuleAddManual(); }
 function capAddMsg(html){ var m = document.getElementById('capAddMsg'); if (m) m.innerHTML = html; }
 function capRuleAddManual(pick){
   var kind = document.getElementById('capAddKind').value;
@@ -223,18 +240,25 @@ function capRuleAddManual(pick){
     body.hex = pick.hex;
     body.label = [pick.reg, pick.type].filter(Boolean).join(' ');
   } else if (!v) {
-    return capAddMsg('Type a ' + ({reg:'registration', hex:'hex code', callsign:'callsign'}[kind]) + ' first.');
+    return capAddMsg('Type a ' + ({reg:'registration', hex:'hex code', callsign:'callsign', squawk:'squawk code'}[kind]) + ' first.');
   } else if (kind === 'reg') {
     body.reg = v;
   } else if (kind === 'hex') {
     if (!/^[0-9A-F]{6}$/.test(v)) return capAddMsg('A hex code is 6 characters, 0–9 and A–F.');
     body.hex = v;
+  } else if (kind === 'squawk') {
+    v = v.replace(/\s/g, '');
+    if (!/^[0-7]{4}$/.test(v)) return capAddMsg('A squawk code is 4 digits, each 0 to 7.');
+    body.squawk = v;
   } else {
     v = v.replace(/[^A-Z0-9]/g, '');
     if (!/^[A-Z0-9]{2,8}$/.test(v)) return capAddMsg('A callsign is 2–8 letters and numbers.');
     body.callsign = v; body.label = 'Callsign ' + v + '…';
   }
   capAddMsg('Adding…');
+  capRuleSend(body, inp);
+}
+function capRuleSend(body, inp){
   fetch('/api/capsules/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})
     .then(function(r){ return r.json().then(function(j){ return {code: r.status, j: j}; }); })
     .then(function(res){
@@ -243,6 +267,14 @@ function capRuleAddManual(pick){
         inp.value = ''; capState.addCands = null;
         capAddMsg('Added. It will be recorded the next time it is in range.');
         return loadCapsules();
+      }
+      if (j.error === 'busy_code') {
+        // 7000 / 2000 / 1200: most light aircraft squawk these. Ask before saving.
+        if (!body.confirm && confirm(j.message || 'Most light aircraft squawk this code. Save it anyway?')) {
+          body.confirm = true; capAddMsg('Adding…');
+          return capRuleSend(body, inp);
+        }
+        return capAddMsg('Not added.');
       }
       if (j.error === 'several' && j.candidates) {
         // Never guess between airframes that share a registration: show them, let the person pick.
@@ -360,7 +392,16 @@ function capReplay(id){
       if (seg.length > 1) L.polyline(seg, {renderer: rend, pane: 'capsuleTrack', color: capHue(bucket / 23),
         weight: 3.5, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false}).addTo(layer);
     }
-    pts.forEach(function(p){
+    // A squawk capsule starts with the map trail's last 10 min (10 s fixes, pre=1). Drawn dashed and
+    // grey, joined to the first live point, so the coarser part is never passed off as the live track.
+    var nPre = 0;
+    while (nPre < pts.length && pts[nPre].pre) nPre++;
+    if (nPre) {
+      var lead = pts.slice(0, Math.min(nPre + 1, pts.length)).map(function(p){ return [p.lat, p.lon]; });
+      L.polyline(lead, {renderer: rend, pane: 'capsuleTrack', color: '#94a3b8', weight: 2.5,
+        dashArray: '3 6', opacity: 0.9, interactive: false}).addTo(layer);
+    }
+    pts.slice(nPre).forEach(function(p){
       var ll = [p.lat, p.lon];
       var b = Math.round(((typeof p.alt === 'number' ? p.alt : aMin) - aMin) / span * 23);
       if (prev && p.t - prev.t > 60) {
@@ -486,7 +527,7 @@ function capUpdate(fromScrub){
     (typeof p.gs === 'number' ? Math.round(p.gs) + 'kt' : ''),
     (typeof p.trk === 'number' ? Math.round(p.trk) + '°' : ''),
     (typeof p.vr === 'number' && p.vr ? (p.vr > 0 ? '+' : '') + Math.round(p.vr) + 'fpm' : ''),
-    p.sq ? 'sq ' + p.sq : '', p.fl || ''].filter(Boolean).join(' · ');
+    p.sq ? 'sq ' + p.sq : '', p.fl || '', p.pre ? 'lead-in · map trail, 10 s fixes' : ''].filter(Boolean).join(' · ');
   capSyncAudio();
   if (capSkyOn()) skyPost({action: 'replayT', t: R.t});   // the 3D view never runs its own clock — this IS the clock
 }
