@@ -69,3 +69,6 @@ assist_actions.log
 cache/
 .no_receiver
 release_state.json
+# Arrivals / Departures trial — adsb.im call counts per day (24 Nov 2026). Local only, never committed.
+route_stats.json
+route_stats.json.tmp

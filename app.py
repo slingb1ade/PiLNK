@@ -104,6 +104,15 @@ import urllib.request
 import urllib.parse
 import socket
 import shlex
+# v1.6.39: is the radio's own stick plugged in? Lets the ping and the SDR tab
+# say "no radio stick" instead of a 'not_listening' that reads like a fault.
+# A missing module only loses that detail; everything else behaves as before.
+try:
+    import radio_presence as _radio_presence
+except Exception as _rp_err:
+    print('[PILNK] radio_presence module unavailable: %s' % _rp_err)
+    _radio_presence = None
+
 # powerfloor v1 — supply power + hardware tier (spec power-and-hwfloor-spec.md).
 # A missing module must never stop the dashboard: power reads 'unknown' and the
 # tier falls back to 'full', which is exactly how a node behaved before this.
@@ -2165,6 +2174,10 @@ def _sdr_audio_feature():
       not_listening    binary present, nothing answering on :5656
       foreign:<name>   something ELSE holds the port (the sdrpp case)
       no_device        our engine is up but has no tuner behind it
+      no_stick         not answering, and the radio's stick is not on USB
+                       (one stick or none: it is the plane tracker's)
+      stick_unmatched  not answering; 2+ sticks on USB but none has the
+                       serial the radio waits for
       running:<ver>    our engine, answering, and which build it is
 
     Fail-soft and fast. This runs on every ping and a radio problem must never
@@ -2177,8 +2190,10 @@ def _sdr_audio_feature():
         s = requests.get('http://127.0.0.1:5656/sdr/status', timeout=1.5).json()
     except Exception:
         # Refused, timed out, or not JSON. Operationally identical: the
-        # installed engine is not serving.
-        return 'not_listening'
+        # installed engine is not serving. Say why when we can tell: no radio
+        # stick, or a stick under the wrong serial (radio_presence.py).
+        return (_radio_presence.down_feature(_radio_presence.stick_state())
+                if _radio_presence else 'not_listening')
     eng = s.get('engine')
     if eng is None:
         # Builds before 2.0.0-m1 do not name themselves — and neither does
@@ -5535,14 +5550,48 @@ def adsbdb_proxy(callsign):
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-# ── Route lookup via adsb.lol routeset (JG, forum thread 97, 23 Nov 2026) ──
+# ── Route lookup via adsb.im routeset (JG, forum thread 97, 23 Nov 2026; adsb.im OK 24 Nov 2026) ──
 # adsbdb answers by flight number alone, so a reused or stale number gives a route the
 # aircraft is not flying (FFT2082 over Georgia "SFO -> LAS"). routeset is given the
 # aircraft's position as well and says whether the route fits it (plausible). The page
 # asks here first and only shows a route that fits; adsbdb is its fallback.
-# Sends adsb.lol the callsign and the aircraft's position rounded to 0.1 deg, nothing else.
-_ROUTE_URL = 'https://api.adsb.lol/api/0/routeset'
-_ROUTE_BACKOFF = {'until': 0.0}
+# Dirk Hohndel (adsb.im) said yes on the terms AJ wrote to him on 23 Nov: only aircraft this
+# node hears; position rounded to 0.1 deg; ONE batched request at most every 30 s per node,
+# over http; each answer kept 30 min; a contact User-Agent; adsb.im credited beside every
+# route it supplies (the page does that). Sends the callsign and that rounded position only.
+# A fresh answer comes straight from the cache. Otherwise the callsign joins the wanted list,
+# and when this node's 30 s slot is free the whole list (up to 100) goes in one request; if it
+# isn't, the page gets 202 {"pending": true, "retry_after": s} and asks once more later.
+_ROUTE_URL = 'http://adsb.im/api/0/routeset'
+_ROUTE_CONTACT = 'aj@pilnk.io'
+_ROUTE_EVERY_S = 30             # one request per node per 30 s, at most
+_ROUTE_KEEP_S = 30 * 60         # each answer (route or none) is kept 30 min after the aircraft was last heard...
+_ROUTE_MAX_KEEP_S = 12 * 3600   # ...but never longer than 12 h (a reused flight number must not carry yesterday's route)
+_ROUTE_MAX_BATCH = 100
+_ROUTE_MAX_WANTED = 500
+_ROUTE_REFUSED_S = 3600         # 403: not (or no longer) allowed in - ask again in an hour
+_ROUTE_ERROR_SHOW_S = 300       # the board says "unavailable" this long after a failed request
+_ROUTE_WANT_MAX_S = 75          # an ask not sent within two slots (+ margin) is dropped: nobody waits for it now
+_ROUTE_LOCK = threading.Lock()
+_ROUTE_STATE = {'last_sent': 0.0, 'until': 0.0, 'last_result': None, 'last_result_at': 0.0}
+_ROUTE_CACHE = {}               # callsign -> (time answered, answer)
+_ROUTE_HEARD = {}               # callsign -> last time this node heard it (the map asked, or the board saw it)
+_ROUTE_WANTED = {}              # callsign -> (lat, lon rounded, time asked); insertion order = order asked
+_ROUTE_WHO = {}                 # callsign -> 'map' | 'board': who wanted it (for the trial's counts)
+
+# Arrivals / Departures for every node (AJ, 24 Nov 2026; spec pilnk-tasks/board-routes-spec.md): the board
+# asks adsb.im - through the same sender and the same 30 s slot as the map - about likely arrivals and
+# departures near this node's airport, only while someone has the board open. board_routes.py holds the
+# checks; a missing or broken module leaves the board with its datalink rows only.
+try:
+    import board_routes as _br
+except Exception as _br_err:      # never let the board cost the dashboard
+    _br = None
+    logging.warning('[board] adsb.im rows off: %s', _br_err)
+_ROUTE_STATS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'route_stats.json')
+_ROUTE_STATS = _br.RouteStats(_ROUTE_STATS_PATH) if _br is not None else None   # local only, never sent
+_BOARD_VISITS = _br.Visits() if _br is not None else None
+_BOARD_ERR = [0.0]
 
 
 def _route_clean_callsign(raw):
@@ -5565,6 +5614,140 @@ def _route_airport(a):
             'location': txt(a.get('location')), 'lat': lat, 'lon': lon, 'cc': txt(a.get('countryiso2'))}
 
 
+def _route_answer(cs, entry):
+    """What the page gets for one callsign: routeset's entry for it, or 'no route' when there is none."""
+    out = {'source': 'adsb.im', 'callsign': cs, 'plausible': False, 'airline_code': None, 'airports': []}
+    if isinstance(entry, dict):
+        out['plausible'] = entry.get('plausible') is True or entry.get('plausible') == 1
+        ac = entry.get('airline_code')
+        out['airline_code'] = ac.strip() or None if isinstance(ac, str) else None
+        codes = str(entry.get('airport_codes') or '').strip().lower()
+        aps = [_route_airport(a) for a in (entry.get('_airports') or [])] if codes and codes != 'unknown' else []
+        if len(aps) >= 2 and all(aps):          # a route needs both ends, each with a position
+            out['airports'] = aps
+    return out
+
+
+def _route_user_agent():
+    return 'PiLNK-node/%s (+https://pilnk.io; %s)' % (_RUNNING_VERSION or 'unknown', _ROUTE_CONTACT)
+
+
+def _route_fresh(cs, now):
+    """The cached answer for cs while it is still kept, else None. Caller holds _ROUTE_LOCK.
+
+    Kept while the aircraft is heard and 30 min after it was last heard (never less than 30 min after it was
+    answered - what we told Dirk), and 12 h at most. Keeping it longer than 30 min only means fewer calls."""
+    hit = _ROUTE_CACHE.get(cs)
+    if not hit:
+        return None
+    t, ans = hit
+    if now - t >= _ROUTE_MAX_KEEP_S or now - max(t, _ROUTE_HEARD.get(cs, 0.0)) >= _ROUTE_KEEP_S:
+        return None
+    return ans
+
+
+def _route_want(cs, lat, lon, who, now):
+    """Put cs on the wanted list with its newest position (0.1 deg). Caller holds _ROUTE_LOCK."""
+    if cs not in _ROUTE_WANTED and len(_ROUTE_WANTED) >= _ROUTE_MAX_WANTED:
+        old = next(iter(_ROUTE_WANTED))                           # the oldest ask goes
+        del _ROUTE_WANTED[old]
+        _ROUTE_WHO.pop(old, None)
+    _ROUTE_WANTED[cs] = (round(lat, 1), round(lon, 1), now)      # newest position, same place in the queue
+    if who == 'map' or cs not in _ROUTE_WHO:
+        _ROUTE_WHO[cs] = who
+
+
+def _route_count(key, n=1, now=None):
+    if _ROUTE_STATS is not None and n:
+        _ROUTE_STATS.add(key, n, now)
+
+
+def _route_done(result, now):
+    """Note how the last request went (the board shows 'unavailable' after a failure) and save the counts."""
+    with _ROUTE_LOCK:
+        _ROUTE_STATE['last_result'], _ROUTE_STATE['last_result_at'] = result, now
+    if result in ('wait', 'error', 'refused_403', 'refused_429'):
+        _route_count({'wait': 'errors', 'error': 'errors'}.get(result, result), 1, now)
+    if _ROUTE_STATS is not None:
+        _ROUTE_STATS.maybe_save(now)
+    return 'wait' if result in ('refused_403', 'refused_429') else result
+
+
+def _route_send_batch(now):
+    """Send the wanted list if this node's slot is free. Returns None (nothing sent), 'ok', 'wait' or 'error'."""
+    with _ROUTE_LOCK:
+        now = time.time()                        # the moment it really goes, not when the caller started
+        if now < _ROUTE_STATE['until'] or now - _ROUTE_STATE['last_sent'] < _ROUTE_EVERY_S:
+            return None
+        for k in [k for k, w in _ROUTE_WANTED.items() if now - w[2] > _ROUTE_WANT_MAX_S]:
+            del _ROUTE_WANTED[k]                 # nobody is waiting for these any more
+            _ROUTE_WHO.pop(k, None)
+        for k in [k for k in _ROUTE_CACHE if _route_fresh(k, now) is None]:
+            del _ROUTE_CACHE[k]
+        for k in [k for k, t in _ROUTE_HEARD.items() if k not in _ROUTE_CACHE and now - t >= _ROUTE_KEEP_S]:
+            del _ROUTE_HEARD[k]
+        batch = [cs for cs in _ROUTE_WANTED if cs not in _ROUTE_CACHE][:_ROUTE_MAX_BATCH]
+        for cs in [cs for cs in _ROUTE_WANTED if cs in _ROUTE_CACHE]:
+            del _ROUTE_WANTED[cs]
+            _ROUTE_WHO.pop(cs, None)
+        if not batch:
+            return None
+        planes = [{'callsign': cs, 'lat': _ROUTE_WANTED[cs][0], 'lng': _ROUTE_WANTED[cs][1]} for cs in batch]
+        by_board = sum(1 for cs in batch if _ROUTE_WHO.get(cs) == 'board')
+        for cs in batch:
+            del _ROUTE_WANTED[cs]
+            _ROUTE_WHO.pop(cs, None)
+        _ROUTE_STATE['last_sent'] = now          # a failed request still used the slot
+    _route_count('requests', 1, now)
+    _route_count('planes', len(batch), now)
+    _route_count('planes_board', by_board, now)
+    _route_count('planes_map', len(batch) - by_board, now)
+    if _ROUTE_STATS is not None:
+        _ROUTE_STATS.note_max('max_batch', len(batch), now)
+    try:
+        r = requests.post(_ROUTE_URL, json={'planes': planes}, headers={'User-Agent': _route_user_agent()}, timeout=6)
+    except Exception:
+        return _route_done('error', now)
+    if r.status_code in (403, 429):
+        if r.status_code == 403:
+            wait = _ROUTE_REFUSED_S
+        else:
+            try:
+                wait = min(max(int(r.headers.get('Retry-After', '300')), 30), 3600)
+            except (TypeError, ValueError):
+                wait = 300
+        with _ROUTE_LOCK:
+            _ROUTE_STATE['until'] = now + wait
+            _ROUTE_WANTED.clear()                # asks queued now would be stale by the time we may ask again
+            _ROUTE_WHO.clear()
+        return _route_done('refused_%d' % r.status_code, now)
+    if not 200 <= r.status_code < 300:          # routeset answers this POST with 201
+        return _route_done('error', now)
+    if not (getattr(r, 'content', None) or b'').strip():
+        data = []                                # an empty body = no route known for any of them
+    else:
+        try:
+            data = r.json()
+        except Exception:
+            return _route_done('error', now)
+    if not isinstance(data, list):
+        return _route_done('error', now)
+    found = {}
+    for e in data:
+        if isinstance(e, dict):
+            found.setdefault(str(e.get('callsign') or '').strip().upper(), e)
+    answers = [_route_answer(cs, found.get(cs)) for cs in batch]
+    answered = time.time()                       # the 30 min run from when the answer came back
+    with _ROUTE_LOCK:
+        for cs, ans in zip(batch, answers):
+            _ROUTE_CACHE[cs] = (answered, ans)
+    routed = sum(1 for a in answers if a['airports'])
+    _route_count('routes', routed, now)
+    _route_count('no_route', len(answers) - routed, now)
+    _route_count('plausible', sum(1 for a in answers if a['airports'] and a['plausible']), now)
+    return _route_done('ok', now)
+
+
 @app.route('/api/route/<path:callsign>')
 def route_proxy(callsign):
     cs = _route_clean_callsign(callsign)
@@ -5576,42 +5759,156 @@ def route_proxy(callsign):
         return jsonify({'error': 'lat and lon required'}), 400
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):      # also refuses nan; inf is out of range
         return jsonify({'error': 'lat and lon required'}), 400
-    if time.time() < _ROUTE_BACKOFF['until']:
-        return jsonify({'error': 'adsb.lol asked us to wait'}), 503
-    try:
-        r = requests.post(_ROUTE_URL, json={'planes': [{'callsign': cs, 'lat': round(lat, 1), 'lng': round(lon, 1)}]},
-                          headers={'User-Agent': 'PiLNK node (+https://pilnk.io)'}, timeout=6)
-    except Exception:
-        return jsonify({'error': 'adsb.lol unreachable'}), 502
-    if r.status_code == 429:
+    now = time.time()
+    with _ROUTE_LOCK:
+        ans = _route_fresh(cs, now)
+        if ans is not None:
+            _ROUTE_HEARD[cs] = now                         # the map is showing it: this node still hears it
+            return jsonify(ans)
+        _ROUTE_CACHE.pop(cs, None)                         # gone stale: it is asked for again, never revived
+        if now < _ROUTE_STATE['until']:
+            return jsonify({'error': 'adsb.im asked us to wait'}), 503
+        _route_want(cs, lat, lon, 'map', now)
+    sent = _route_send_batch(now)
+    with _ROUTE_LOCK:
+        ans = _route_fresh(cs, now)
+        if ans is not None:
+            return jsonify(ans)
+        if sent == 'wait' or now < _ROUTE_STATE['until']:
+            return jsonify({'error': 'adsb.im asked us to wait'}), 503
+        if sent == 'error':
+            return jsonify({'error': 'adsb.im did not answer properly'}), 502
+        wait = max(1, int(_ROUTE_STATE['last_sent'] + _ROUTE_EVERY_S - now + 0.999))
+    return jsonify({'pending': True, 'callsign': cs, 'retry_after': wait}), 202
+
+
+def _board_dl_route(ac, hex_upper):
+    """(origin, destination) the aircraft itself sent over datalink, each None when unknown."""
+    reg = ac.get('r')
+    if not reg:                                  # aircraft.json has no registration; /flights takes it from the DB
         try:
-            wait = int(r.headers.get('Retry-After', '300'))
-        except (TypeError, ValueError):
-            wait = 300
-        _ROUTE_BACKOFF['until'] = time.time() + min(max(wait, 30), 3600)
-        return jsonify({'error': 'adsb.lol asked us to wait'}), 503
-    if not 200 <= r.status_code < 300:          # adsb.lol answers this POST with 201
-        return jsonify({'error': 'adsb.lol HTTP %d' % r.status_code}), 502
-    if not (getattr(r, 'content', None) or b'').strip():
-        data = []                                # adsb.lol today: 201 with an empty body = no route known
-    else:
-        try:
-            data = r.json()
+            reg = (AIRCRAFT_DB.get(hex_upper) or {}).get('r')
         except Exception:
-            return jsonify({'error': 'adsb.lol sent a bad answer'}), 502
-    if not isinstance(data, list):
-        return jsonify({'error': 'adsb.lol sent a bad answer'}), 502
-    entry = next((e for e in data if isinstance(e, dict) and str(e.get('callsign') or '').strip().upper() == cs), None)
-    out = {'source': 'adsb.lol', 'callsign': cs, 'plausible': False, 'airline_code': None, 'airports': []}
-    if entry:
-        out['plausible'] = entry.get('plausible') is True or entry.get('plausible') == 1
-        ac = entry.get('airline_code')
-        out['airline_code'] = ac.strip() or None if isinstance(ac, str) else None
-        codes = str(entry.get('airport_codes') or '').strip().lower()
-        aps = [_route_airport(a) for a in (entry.get('_airports') or [])] if codes and codes != 'unknown' else []
-        if len(aps) >= 2 and all(aps):          # a route needs both ends, each with a position
-            out['airports'] = aps
-    return jsonify(out)
+            reg = None
+    probe = {'flight': ac.get('flight'), 'r': reg, 'lat': ac.get('lat')}
+    try:
+        _datalink_merge(probe, hex_upper)
+    except Exception:
+        return (None, None)
+    d = probe.get('datalink') if isinstance(probe.get('datalink'), dict) else {}
+    o, de = d.get('orig'), d.get('dest')
+    return (o if isinstance(o, str) and o else None, de if isinstance(de, str) and de else None)
+
+
+def _board_sched(ap, lat, lon, now):
+    """adsb.im rows for the board: note what each aircraft is doing, ask about likely arrivals / departures
+    that have no answer yet (one batch, this node's 30 s slot), then build rows from the answers we hold."""
+    raw = read_aircraft_json()
+    try:
+        aircraft = json.loads(raw).get('aircraft') if raw else []
+    except Exception:
+        aircraft = []
+    if not isinstance(aircraft, list):
+        aircraft = []
+    reused = 0
+    for ac in aircraft:
+        st = _br.ac_state(ac)
+        if st is None:
+            continue
+        dl = _board_dl_route(ac, st['hex'].upper()) if _DATALINK is not None else (None, None)
+        rec = _BOARD_VISITS.update(st, lat, lon, now, dl)
+        cs = st['cs']
+        if not cs:
+            continue
+        with _ROUTE_LOCK:
+            if _route_fresh(cs, now) is not None:
+                _ROUTE_HEARD[cs] = now
+                if not rec['asked'] and not rec['counted'] and _br.is_candidate(st, lat, lon):
+                    rec['counted'] = True                  # an answer the map already fetched: no call
+                    reused += 1
+                continue
+            _ROUTE_CACHE.pop(cs, None)                     # gone stale: never revived by being heard again
+            if ap not in dl and now >= _ROUTE_STATE['until'] and _br.is_candidate(st, lat, lon):
+                _route_want(cs, st['lat'], st['lon'], 'board', now)
+                rec['asked'] = True
+    _route_count('reused', reused, now)
+    _route_send_batch(now)
+    _BOARD_VISITS.prune(now)
+    rows, shown = [], 0
+    for rec in _BOARD_VISITS.records():
+        if not rec['cs']:
+            continue
+        with _ROUTE_LOCK:
+            ans = _route_fresh(rec['cs'], now)
+        row = _br.build_row(ans, rec, ap, lat, lon, now) if ans is not None else None
+        if row:
+            rows.append(row)
+            if not rec['shown']:
+                rec['shown'] = True
+                shown += 1
+    _route_count('sched_flights', shown, now)
+    return rows
+
+
+@app.route('/api/board')
+def board_api():
+    """Arrivals / Departures for this node's airport: datalink rows (if this node has the stick) plus
+    adsb.im scheduled routes that pass our checks. Polled by the page every 15 s while the tab is open."""
+    ap = (request.args.get('airport') or '').strip().upper()
+    if not re.fullmatch(r'[A-Z]{4}', ap):
+        return jsonify({'error': 'airport'}), 400
+    try:
+        lat, lon = float(request.args.get('lat', '')), float(request.args.get('lon', ''))
+    except ValueError:
+        return jsonify({'error': 'lat and lon required'}), 400
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return jsonify({'error': 'lat and lon required'}), 400
+    now = time.time()
+    dl_board = None
+    if _DATALINK is not None:
+        try:
+            dl_board = _DATALINK.board(ap)
+        except Exception as e:                     # the datalink rows must never take the board down
+            if now - _BOARD_ERR[0] > 60:
+                _BOARD_ERR[0] = now
+                logging.warning('[board] datalink board failed: %s', e)
+    sched = []
+    if _br is not None:
+        _route_count('board_polls', 1, now)
+        try:
+            sched = _board_sched(ap, lat, lon, now)
+        except Exception as e:
+            if now - _BOARD_ERR[0] > 60:
+                _BOARD_ERR[0] = now
+                logging.warning('[board] adsb.im rows failed: %s', e)
+        out = _br.merge_board(dl_board, sched, ap)
+    else:
+        out = {'airport': ap, 'arrivals': [], 'departures': []}
+        if isinstance(dl_board, dict):
+            out['arrivals'] = [dict(r, src='datalink') for r in dl_board.get('arrivals') or [] if isinstance(r, dict)]
+            out['departures'] = [dict(r, src='datalink') for r in dl_board.get('departures') or [] if isinstance(r, dict)]
+    with _ROUTE_LOCK:
+        failed = _ROUTE_STATE['last_result'] == 'error' and now - _ROUTE_STATE['last_result_at'] < _ROUTE_ERROR_SHOW_S
+        busy = _br is None or now < _ROUTE_STATE['until'] or failed
+    out['datalink'] = _DATALINK is not None
+    out['sched'] = 'unavailable' if busy else 'ok'
+    if _ROUTE_STATS is not None:
+        _ROUTE_STATS.maybe_save(time.time())   # the trial's counts reach the file even when nothing is sent
+    resp = jsonify(out)
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@app.route('/api/route/stats')
+def route_stats_api():
+    """The trial's call counts per day (local only; read them here, nothing is sent anywhere)."""
+    out = _ROUTE_STATS.snapshot() if _ROUTE_STATS is not None else {'days': {}}
+    with _ROUTE_LOCK:
+        out['last_sent'] = _ROUTE_STATE['last_sent'] or None
+        out['backing_off_until'] = _ROUTE_STATE['until'] if _ROUTE_STATE['until'] > time.time() else None
+    resp = jsonify(out)
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
 
 # ── RainViewer proxy — avoids CORS issues in browser ──────
 @app.route('/api/rainviewer')
@@ -6305,7 +6602,8 @@ def coverage_reset_all():
 @app.route('/api/power')
 def api_power():
     """Supply power for the dashboard banner. read_power() never raises."""
-    return jsonify(dict(_power.read_power(), hw_tier=HW_TIER))
+    radio = _radio_presence.stick_state() if _radio_presence else 'unknown'
+    return jsonify(dict(_power.read_power(), hw_tier=HW_TIER, radio=radio))
 
 # ── OTA Update API ─────────────────────────────────────────
 @app.route('/api/ota/status')
@@ -6638,6 +6936,12 @@ _RADIO_KEYS = ('playing', 'vfoHz', 'mode', 'bandwidthHz', 'squelchEnabled', 'squ
                'squelchAuto', 'squelchMarginDb', 'noiseFloorDb', 'squelchThresholdDb', 'squelchOpen')
 _RADIO_DOWN = ('radio engine not answering on :5656 — no radio dongle, or the '
                'pilnkradio service is stopped')
+
+def _radio_down_msg():
+    """Remote Assist error when :5656 is silent - names the missing stick
+    when that is the reason, else the original _RADIO_DOWN text."""
+    return (_radio_presence.down_message(_radio_presence.stick_state())
+            if _radio_presence else _RADIO_DOWN)
 RADIO_SQ_MIN, RADIO_SQ_MAX = -90.0, -20.0    # dBFS; the dashboard slider is -90..-20
 RADIO_SAMPLE_MAX_S = 20
 
@@ -6672,7 +6976,7 @@ def _cap_radio_status(params):
     calls come in (p90/max), and how often the current squelch would be open."""
     snap = _radio_snapshot()
     if snap is None:
-        return {'error': _RADIO_DOWN}
+        return {'error': _radio_down_msg()}
     try:
         secs = int((params or {}).get('seconds', 0))
     except (TypeError, ValueError):
@@ -6714,7 +7018,7 @@ def _act_set_radio(params):
     p = params or {}
     before = _radio_snapshot()
     if before is None:
-        return {'ok': False, 'error': _RADIO_DOWN}
+        return {'ok': False, 'error': _radio_down_msg()}
     steps = before.get('rfGainSteps') or []
     want, posts = {}, []
     if 'agc' in p:

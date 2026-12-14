@@ -1,8 +1,11 @@
 /* PiLNK - Arrivals / Departures board and ATIS line in the wind chip (ACARS/VDL2, 7-8 Oct 2026).
  *
  * Built from what the aircraft near this node report about themselves over
- * datalink. Local only: everything comes from this node's /api/datalink/*
- * routes and nothing here talks to pilnk.io.
+ * datalink, plus (24 Nov 2026, every node) scheduled routes from adsb.im that
+ * the node has checked against where each aircraft is and what it is doing.
+ * Those rows carry a visible "sched . adsb.im" marker: they are not from the
+ * aircraft. Local only: everything comes from this node's /api/board and
+ * /api/datalink/* routes and nothing here talks to pilnk.io.
  *
  * Every value came over the air, so each is checked against the shape it must
  * have and is written with textContent - never as markup.
@@ -16,8 +19,12 @@
   var ICAO = /^[A-Z]{4}$/, RWY = /^(0[1-9]|[12][0-9]|3[0-6])[LRC]?$/, GATE = /^[A-Z]?[0-9]{1,3}[A-Z]?$/,
       SID = /^[A-Z]{2,6}[0-9][A-Z]?$/, FLT = /^[A-Z0-9]{2,8}$/, REG = /^[A-Z0-9-]{2,8}$/, HEX = /^[0-9a-f]{6}$/;
   var WORDS = { at_gate: 'At gate', landed: 'Landed', enroute: 'En route', departed: 'Departed',
-                pushed_back: 'Pushed back', cleared: 'Cleared', scheduled: 'Scheduled' };
-  var EMPTY = 'No reports yet. Flights appear here as aircraft send them.';
+                pushed_back: 'Pushed back', cleared: 'Cleared', scheduled: 'Scheduled', on_ground: 'On ground' };
+  var EMPTY = 'No flights yet. The board fills in over the first minute.';
+  var SCHED = 'sched' + DOT + 'adsb.im';
+  var SCHED_TIP = "Scheduled route from adsb.im, checked against this aircraft's position - not from the aircraft";
+  var CREDIT = 'Scheduled routes: adsb.im';
+  var UNAVAIL = 'Scheduled routes unavailable right now';
   var NO_STATION = "Waiting for this node's nearest airport...";
   var NOTE = 'Datalink reception rules vary by country. Everything here stays on this node.';   // Rule #25 (UK: WTA s48)
   var BOARD_POLL_MS = 15000, MAX_ROWS = 30;
@@ -37,6 +44,13 @@
   function station() {
     var s = (typeof METAR_STATION === 'string') ? METAR_STATION : '';
     return ICAO.test(s) ? s : '';
+  }
+  // The station's own position (the dashboard's nearestAirport), to 0.01 degree; null if it is not that airport.
+  function stationPos(ap) {
+    var a = (typeof nearestAirport === 'object' && nearestAirport) ? nearestAirport : null;
+    if (!a || a.icao !== ap || typeof a.lat !== 'number' || typeof a.lon !== 'number' ||
+        !isFinite(a.lat) || !isFinite(a.lon) || Math.abs(a.lat) > 90 || Math.abs(a.lon) > 180) return null;
+    return { lat: Math.round(a.lat * 100) / 100, lon: Math.round(a.lon * 100) / 100 };
   }
 
   // ---- board ------------------------------------------------------------
@@ -61,13 +75,23 @@
     var name = ok(FLT, r.flight) ? r.flight : (ok(REG, r.reg) ? r.reg : '-');
     var place = arrival ? r.from : r.to;
     var extra = arrival ? (ok(GATE, r.gate) ? 'G' + r.gate : '-') : (ok(SID, r.sid) ? r.sid : '-');
+    var rwy = ok(RWY, r.rwy) ? r.rwy : '-';
     var row = el('div', 'dlb-row');
     row.appendChild(el('span', 'dlb-flight', name));
     row.appendChild(el('span', 'dlb-place', ok(ICAO, place) ? place : '-'));
-    row.appendChild(el('span', 'dlb-time', hhmm(r.time) || '-'));
-    row.appendChild(el('span', 'dlb-rwy', ok(RWY, r.rwy) ? r.rwy : '-'));
-    row.appendChild(el('span', 'dlb-extra', extra));
+    var t = hhmm(r.time);
+    row.appendChild(el('span', 'dlb-time', t ? ((r.eta_est === true ? '~' : '') + t) : '-'));
     row.appendChild(el('span', 'dlb-status', (typeof r.status === 'string' && has(WORDS, r.status)) ? WORDS[r.status] : '-'));
+    // Second line, small: runway, gate or SID, the adsb.im tag, "not in view". One line of everything was
+    // wider than the 240 px side panel and cut the right-hand columns off (AJ, 24 Nov 2026).
+    var sub = el('div', 'dlb-sub');
+    sub.appendChild(el('span', 'dlb-rwy' + (rwy === '-' ? ' dlb-none' : ''), rwy));
+    sub.appendChild(el('span', 'dlb-extra' + (extra === '-' ? ' dlb-none' : ''), extra));
+    if (r.src === 'adsb.im') {                       // credit beside every route adsb.im supplies (what we told Dirk)
+      var m = el('span', 'dlb-sched', SCHED);
+      m.title = SCHED_TIP;
+      sub.appendChild(m);
+    }
     var cs = liveCs(r.hex);
     if (cs) {
       row.className += ' live';
@@ -75,8 +99,10 @@
       row.title = 'Show on the map';
       row.addEventListener('click', function () { openCard(cs); });
     } else {
-      row.appendChild(el('span', 'dlb-notinview', 'not in view'));
+      sub.appendChild(el('span', 'dlb-notinview', 'not in view'));
     }
+    if (!sub.querySelector(':not(.dlb-none)')) sub.className += ' dlb-none';   // nothing to say: no empty line
+    row.appendChild(sub);
     return row;
   }
 
@@ -96,19 +122,24 @@
     while (box.firstChild) box.removeChild(box.firstChild);
     box.appendChild(section('ARRIVALS', d.arrivals, true, ap));
     box.appendChild(section('DEPARTURES', d.departures, false, ap));
-    box.appendChild(el('div', 'dlb-note', NOTE));
+    if (d.sched === 'unavailable') box.appendChild(el('div', 'dlb-unavail', UNAVAIL));
+    if (d.sched === 'ok' || d.sched === 'unavailable') box.appendChild(el('div', 'dlb-credit', CREDIT));
+    if (d.datalink === true) box.appendChild(el('div', 'dlb-note', NOTE));
   }
 
   function poll() {
     var box = document.getElementById('tab-dlboard');
     var ap = station();
     if (!box || !box.classList.contains('active')) return;
+    if (document.hidden) return;                   // a browser tab in the background: nobody is looking
     if (!ap) {                                     // location not known yet: say so, do not ask
       while (box.firstChild) box.removeChild(box.firstChild);
       box.appendChild(el('div', 'dlb-empty', NO_STATION));
       return;
     }
-    board._fetch('/api/datalink/board?airport=' + ap)
+    var pos = stationPos(ap);                      // no position for this airport: the datalink rows alone
+    board._fetch(pos ? '/api/board?airport=' + ap + '&lat=' + pos.lat + '&lon=' + pos.lon
+                     : '/api/datalink/board?airport=' + ap)
       .then(function (r) { return (r && r.ok) ? r.json() : null; })
       .then(function (d) { if (d) render(d); })
       .catch(function () { /* keep the last good board */ });
@@ -196,7 +227,7 @@
     fails = 0;
     renderedSeq = seq;
     var nav = document.getElementById('navDlBoard');
-    if (nav) nav.style.display = (s && s.installed === true) ? '' : 'none';
+    if (nav) nav.style.display = '';               // every node has the board now (24 Nov 2026), stick or not
     var list = (s && Array.isArray(s.atis)) ? s.atis.map(cleanAtis).filter(Boolean) : [];
     var ap = station(), mine = null, others = [];
     list.forEach(function (a) {

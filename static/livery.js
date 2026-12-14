@@ -199,8 +199,9 @@ const BLEND_SKIN=new Set(['c208.glb']);
 const FIN_FROM={'c208.glb':0.68};
 const WINDOWED={
   'b787.glb': { pitch:0.53, w:0.28, h:0.46, yc:0.60, cockpit:true,  doors:true  },   // no windows, doors or glass modelled at all
-  /* The ATR's windows were only ever in its own texture (see TAKEOVER). yc 0.28: on the frames modelled into its skin. */
-  'atr72.glb':{ pitch:0.76, w:0.30, h:0.40, yc:0.28, cockpit:false, doors:false },
+  /* The ATR's windows were only ever in its own texture (see TAKEOVER). yc 0.55: half-way up the fuselage side, as on the
+     real aircraft. (0.28 followed frames low in the model's skin and drew the row along the belly - AJ 13 Dec 2026.) */
+  'atr72.glb':{ pitch:0.76, w:0.30, h:0.40, yc:0.55, cockpit:false, doors:false },
   // the A380's windows were only in the texture it lost to TAKEOVER: two decks, so two rows (yc2: the upper deck)
   'a380_v2.glb':{ pitch:0.53, w:0.26, h:0.40, yc:0.38, yc2:0.74, cockpit:false, doors:true },
   /* 18 Nov: AJ saw an A350 with no windows at all. Every model was then rendered grey and in a livery (outputs/windows):
@@ -416,6 +417,15 @@ function rrect(x,a,b,w,h,r){ x.beginPath(); x.moveTo(a+r,b); x.arcTo(a+w,b,a+w,b
    so nothing is stretched across two views. Fin: the fin view of its own side. Body: the body view of its own
    side, or the plan view when it faces mostly up or down (the crown, the belly). Wings, tailplane, engines: the
    plan views, or the flat strip when they face sideways. */
+/* Painted skin gets new UVs for the picture, and three r128 reads a material's normal, roughness and metalness maps
+   through that same UV set - so the model's own bump map landed wherever the picture's coordinates pointed. On the ATR
+   it drew a row of empty window frames along the belly (AJ 13 Dec 2026). Painted skin goes without them; the model gets
+   them back when it is unpainted. */
+const SURFACE_MAPS=['normalMap','roughnessMap','metalnessMap'];
+function surfaceMaps(mt,on){
+  if(!mt.userData._origSurf){ mt.userData._origSurf={}; SURFACE_MAPS.forEach(k=>{ mt.userData._origSurf[k]=mt[k]||null; }); }
+  SURFACE_MAPS.forEach(k=>{ mt[k]=on?mt.userData._origSurf[k]:null; });
+}
 function paintAircraft(root,key,liv,renderer){
   glassPass(root,key); sidesPass(root,key);
   const windowed=WINDOWED[key]||null;
@@ -431,7 +441,7 @@ function paintAircraft(root,key,liv,renderer){
   const ownMaps=[...mats].some(mt=>mt.userData._origMap);
   if(!liv&&!TAKEOVER.has(key)&&(!windowed||ownMaps)){
     if(old){ meshes.forEach(o=>{ const g=o.geometry; if(g.userData.origUV!==undefined){ if(g.userData.origUV) g.setAttribute('uv',g.userData.origUV); else g.deleteAttribute('uv'); delete g.userData.origUV; } });
-      mats.forEach(mt=>{ mt.userData.paintMap=null; mt.userData.livery=false; mt.map=null; tintMaterial(mt); }); old.dispose(); root.userData.paintTex=null; }
+      mats.forEach(mt=>{ mt.userData.paintMap=null; mt.userData.livery=false; mt.map=null; if(mt.userData._origSurf) surfaceMaps(mt,true); tintMaterial(mt); }); old.dispose(); root.userData.paintTex=null; }
     return null;
   }
   /* Measured once per loaded model and kept: a repaint (same model, new livery) comes after the rotors and props
@@ -494,7 +504,7 @@ function paintAircraft(root,key,liv,renderer){
      showed before, by what most of its skin was (most triangles): textured skin was drawn darker than plain. */
   const skin=[...mats].filter(mt=>!keep(mt)), area=f=>skin.filter(f).reduce((n,mt)=>n+(triN.get(mt)||0),0);
   const tone=(!liv&&TAKEOVER.has(key))?(area(mt=>mt.userData._origMap)>area(()=>true)/2?'tex':'flat'):null;   // by triangles, not by material count
-  skin.forEach(mt=>{ mt.vertexColors=false; mt.userData.paintMap=tex; mt.userData.livery=!!liv; mt.userData.paintTone=tone; tintMaterial(mt); });
+  skin.forEach(mt=>{ mt.vertexColors=false; surfaceMaps(mt,false); mt.userData.paintMap=tex; mt.userData.livery=!!liv; mt.userData.paintTone=tone; tintMaterial(mt); });
   root.userData.paintTex=tex; if(old) old.dispose();
   return A;
 }

@@ -145,7 +145,7 @@
 <script src="/static/arrival-paths.js?v=ap7"></script>
 <script src="/static/nav-lights.js?v=nl1"></script>
 <script src="/static/runway-lights.js?v=rl1"></script>
-<script src="/static/cloud-deck.js?v=cd2"></script>
+<script src="/static/cloud-deck.js?v=cd3"></script>
 <script src="/static/windsock.js?v=ws1"></script>
 <script src="/static/atc-caption.js?v=atc1"></script>
 <script src="/static/fixes-nz.js"></script>
@@ -913,6 +913,7 @@ function cloudsSet(on){
   CLOUDS_ON=!!on; try{ localStorage.setItem('pilnk3d:clouds',CLOUDS_ON?'1':'0'); }catch(e){}
   const b=document.getElementById('cloudbtn'); if(b) b.classList.toggle('on',CLOUDS_ON);
   if(_cld.group) _cld.group.visible=CLOUDS_ON;
+  if(_cld.puffs) _cld.puffs.group.visible=CLOUDS_ON;
   if(!CLOUDS_ON) cloudFog(-1); else if(!_cld.deck) cloudsLoad();
   if(map) map.triggerRepaint();
 }
@@ -954,13 +955,15 @@ function cloudDensityAt(layers, ft, x, y){   // 0..1, the same cut-off
   if(Math.hypot(x,y)>(CLD_FADE[0]+CLD_FADE[1])/2) return 0;
   const d=_cld.drift(); return CloudDeck.density(layers, ft, x-d.e, y-d.n);
 }
-const CLD_FS=`uniform sampler2D uMap; uniform vec2 uDrift, uFade; uniform vec3 uColor; uniform float uOpacity, uE, uShade; varying vec2 vEN;
+const CLD_FS=`uniform sampler2D uMap; uniform vec2 uDrift, uFade, uInner, uCam; uniform vec3 uColor; uniform float uOpacity, uE, uShade; varying vec2 vEN;
   void main(){ vec2 pc=vEN-uDrift; vec2 uv=vec2((pc.x+uE*0.5)/uE,(uE*0.5-pc.y)/uE);
     float a=texture2D(uMap,uv).a*uOpacity*(1.0-smoothstep(uFade.x,uFade.y,length(vEN)));
+    if(uInner.y>0.0) a*=smoothstep(uInner.x,uInner.y,length(vEN-uCam));
     if(a<0.004) discard; gl_FragColor=vec4(uColor*uShade,a); }`;
 function cloudsTint(){   // day: white-grey; night: dark slate (the lights below glow through the gaps)
   if(!_cld.group) return;
   for(const m of _cld.group.children) m.material.uniforms.uColor.value.setHex(NIGHT_ON?0x2c323d:0xeef1f5);
+  if(_cld.puffs){ const u=_cld.puffs.mesh.material.uniforms; u.uColor.value.setHex(NIGHT_ON?0x2c323d:0xeef1f5); u.uNight.value=NIGHT_ON?1:0; }
   const f=document.getElementById('cldfog'); if(f) f.classList.toggle('night', NIGHT_ON);
 }
 /* 30 Oct: a refresh keeps the GPU objects. Rebuilding every mesh, material and texture made the GPU recompile the
@@ -968,6 +971,11 @@ function cloudsTint(){   // day: white-grey; night: dark slate (the lights below
    texture pixels and layer heights are updated in place; meshes are added or dropped only when the layer count changes. */
 function cloudsBuild(){
   _cld.dirty=false;
+  /* 12 Dec (review #3): a METAR refresh with the same clouds rebuilt every sheet texture and every puff, a stall on
+     the Vega 8 every 20 minutes for no change. Same layers over the same field = nothing to do. */
+  const sig=JSON.stringify([_cld.fieldM, (_cld.deck&&_cld.deck.layers)||[]]);
+  if(_cld.group&&sig===_cld.sig){ _cld.group.visible=CLOUDS_ON; return; }
+  _cld.sig=sig; _cld.ver=(_cld.ver||0)+1;
   if(!_cld.group){ _cld.scene=new THREE.Scene(); _cld.group=new THREE.Group(); _cld.scene.add(_cld.group); }
   _cld.group.visible=CLOUDS_ON;
   const D=_cld.deck, n=(D&&D.layers.length)||0, E=CloudDeck.EXTENT_M, N=256, SL=5;
@@ -985,7 +993,8 @@ function cloudsBuild(){
         const g=new THREE.PlaneGeometry(2*CLD_FADE[1],2*CLD_FADE[1],1,1); g.rotateX(-Math.PI/2);
         const mat=new THREE.ShaderMaterial({ vertexShader:CLD_VS, fragmentShader:CLD_FS, transparent:true, depthWrite:false, side:THREE.DoubleSide,
           uniforms:{ uMap:{value:tex}, uDrift:{value:new THREE.Vector2()}, uColor:{value:new THREE.Color(NIGHT_ON?0x2c323d:0xeef1f5)},
-                     uOpacity:{value:(s===0||s===SL-1)?0.9:0.5}, uE:{value:E}, uFade:{value:new THREE.Vector2(CLD_FADE[0],CLD_FADE[1])}, uShade:{value:s===0?0.8:(s===SL-1?1.0:0.9)} } });
+                     uOpacity:{value:(s===0||s===SL-1)?0.9:0.5}, uE:{value:E}, uFade:{value:new THREE.Vector2(CLD_FADE[0],CLD_FADE[1])}, uShade:{value:s===0?0.8:(s===SL-1?1.0:0.9)},
+                     uInner:{value:new THREE.Vector2()}, uCam:{value:new THREE.Vector2()} } });
         const mesh=new THREE.Mesh(g,mat); mesh.frustumCulled=false; _cld.group.add(mesh);
       }
     }
@@ -995,6 +1004,138 @@ function cloudsBuild(){
     for(let s=0;s<SL;s++) _cld.group.children[i*SL+s].position.y=(L.baseFt+(L.topFt-L.baseFt)*s/(SL-1))*0.3048*VE;
   }
 }
+/* Cumulus (AJ 11 Dec 2026: "a jet flying in and out of white fluffy clouds on a sunny day"). FEW/SCT/BKN layers get
+   puffs as well as their sheets: soft round billboards stacked from the base up to the dome of each cloud, laid out by
+   CloudDeck.puffs() on the same pattern the white-out uses, so what you see is what you fly into. OVC stays a sheet.
+   The puffs are built around the camera (nearest first, up to CLD_PUFF_CAP within CLD_PUFF_R) and rebuilt when the
+   camera has moved CLD_PUFF_MOVE through the pattern, or the deck changed. They sit in pattern space; the drift that
+   carries them downwind is followed without the 48 km wrap of _cld.off, so they never jump a whole tile. */
+const CLD_PUFF_CAP=4000, CLD_PUFF_R=20000, CLD_PUFF_MOVE=2000;
+/* Each puff is a soft round sprite turned to face the lens (a sphere looks the same from every side), shaded grey at
+   the base to white at the top, lifted on the side towards the sun (by day). Puffs fade out over the last 2 km of
+   the reach (the sheets take over there, Task 6) and fade away close to the lens: a sprite that fills the screen
+   would read as a flat white wall; in there the white-out already does the job. */
+const CLD_PUFF_NEAR=1.5;   // fade from CLD_PUFF_NEAR*r (gone) to 2*CLD_PUFF_NEAR*r (full) from the lens
+const CLD_PUFF_VS=`attribute vec3 iPos; attribute float iR, iH; uniform vec2 uDrift, uClip; uniform vec3 uCamPos; uniform float uReach, uNearK;
+  varying vec2 vQ; varying float vH, vFade; varying vec3 vOff;
+  void main(){ vec3 c=vec3(iPos.x+uDrift.x, iPos.y, -(iPos.z+uDrift.y)); vec3 f=c-uCamPos; float l=length(f);
+    vec3 d=l>1.0?f/l:vec3(0.0,0.0,-1.0); vec3 up=abs(d.y)>0.999?vec3(0.0,0.0,-1.0):vec3(0.0,1.0,0.0);
+    vec3 r=normalize(cross(d,up)), u=cross(r,d); vec3 off=r*position.x+u*position.y; vQ=position.xy; vH=iH; vOff=off;
+    float gd=length(c.xz-uCamPos.xz);
+    vFade=(1.0-smoothstep(uReach-2000.0,uReach,gd))*smoothstep(uNearK*iR,2.0*uNearK*iR,l)*step(uClip.x,c.y)*step(c.y,uClip.y);
+    gl_Position=projectionMatrix*modelViewMatrix*vec4(c+off*iR,1.0);
+    if(vFade<0.004) gl_Position=vec4(2.0,2.0,2.0,1.0); }`;   // faded out: all four corners off-screen, nothing to shade (review #4)
+const CLD_PUFF_FS=`uniform sampler2D uMap; uniform vec3 uColor, uSunDir; uniform float uNight; varying vec2 vQ; varying float vH, vFade; varying vec3 vOff;
+  void main(){ float a=texture2D(uMap,vQ*0.5+0.5).a*0.9*vFade; if(a<0.004) discard;
+    float lift=0.22*dot(vOff,uSunDir)*(1.0-uNight);
+    gl_FragColor=vec4(clamp(uColor*(0.72+0.28*vH)+vec3(lift),0.0,1.0),a); }`;
+/* the puff sprite: full in the middle, a soft ragged rim (fixed, so every load looks the same) */
+function cloudPuffTex(){
+  const N=128, cv=document.createElement('canvas'); cv.width=cv.height=N;
+  const g=cv.getContext('2d'), im=g.createImageData(N,N), sm=(a,b,x)=>{ const t=Math.max(0,Math.min(1,(x-a)/(b-a))); return t*t*(3-2*t); };
+  for(let y=0;y<N;y++) for(let x=0;x<N;x++){
+    const dx=(x+0.5)/N*2-1, dy=(y+0.5)/N*2-1, q=Math.hypot(dx,dy), th=Math.atan2(dy,dx);
+    const edge=0.9+0.1*(0.5*Math.sin(3*th+1)+0.3*Math.sin(7*th+2)+0.2*Math.sin(13*th+0.5));
+    const k=(y*N+x)*4; im.data[k]=im.data[k+1]=im.data[k+2]=255; im.data[k+3]=Math.round(255*(1-sm(0.4,edge,q)));
+  }
+  g.putImageData(im,0,0); const t=new THREE.CanvasTexture(cv); t.minFilter=t.magFilter=THREE.LinearFilter; return t;
+}
+/* the sun, in the clouds' frame (x east, y up, z = -north) */
+function cloudSunDir(v){
+  const el=Math.max(0,sunNow())*Math.PI/180, az=sunAzNow()*Math.PI/180;
+  return v.set(Math.sin(az)*Math.cos(el), Math.sin(el), -Math.cos(az)*Math.cos(el));
+}
+function cloudPuffsInit(){
+  const g=new THREE.InstancedBufferGeometry();
+  g.setAttribute('position',new THREE.BufferAttribute(new Float32Array([-1,-1,0, 1,-1,0, 1,1,0, -1,1,0]),3));
+  g.setIndex([0,1,2, 0,2,3]);
+  const N=CLD_PUFF_CAP, ip=new THREE.InstancedBufferAttribute(new Float32Array(N*3),3), ir=new THREE.InstancedBufferAttribute(new Float32Array(N),1),
+    ih=new THREE.InstancedBufferAttribute(new Float32Array(N),1);
+  for(const a of [ip,ir,ih]) a.setUsage(THREE.DynamicDrawUsage);
+  g.setAttribute('iPos',ip); g.setAttribute('iR',ir); g.setAttribute('iH',ih); g.instanceCount=0;
+  const mat=new THREE.ShaderMaterial({ vertexShader:CLD_PUFF_VS, fragmentShader:CLD_PUFF_FS, transparent:true, depthWrite:false, side:THREE.DoubleSide,
+    uniforms:{ uDrift:{value:new THREE.Vector2()}, uCamPos:{value:new THREE.Vector3()}, uColor:{value:new THREE.Color(NIGHT_ON?0x2c323d:0xeef1f5)},
+      uMap:{value:cloudPuffTex()}, uSunDir:{value:new THREE.Vector3(0,1,0)}, uNight:{value:NIGHT_ON?1:0}, uReach:{value:CLD_PUFF_R}, uNearK:{value:CLD_PUFF_NEAR}, uClip:{value:new THREE.Vector2(-1e9,1e9)} } });
+  /* drawn after every sheet (three sorts see-through objects by their origin, and the sheets' origins sit above the
+     puffs': the overcast was painted over the cumulus below it). A puff behind an overcast is clipped instead (uClip). */
+  const mesh=new THREE.Mesh(g,mat); mesh.frustumCulled=false; mesh.renderOrder=1;
+  const group=new THREE.Group(); group.renderOrder=1; group.add(mesh); group.visible=CLOUDS_ON; _cld.scene.add(group);
+  _cld.puffs={group, mesh, n:0, list:[], reachedM:0, at:null, ver:-1, dc:null, prev:null, sortT:0, sortAt:null};
+}
+/* where the lens is, in the clouds' own metres: x east, y up (VE), z = -north */
+function cloudCamLocal(){
+  const t=map.transform, ll=t.getCameraLngLat();
+  return {e:enuE(ll.lng), n:enuN(ll.lat), y:t.getCameraAltitude()-_cld.fieldM*VE};
+}
+function cloudPuffsBuild(at){
+  const P=_cld.puffs, r=CloudDeck.puffs(_cld.deck.layers, at.e, at.n, CLD_PUFF_R, CLD_PUFF_CAP);
+  P.list=r.list.slice(0,CLD_PUFF_CAP); P.n=P.list.length; P.reachedM=r.reachedM; P.at={e:at.e, n:at.n}; P.ver=_cld.ver;
+  cloudPuffsSort(true);
+}
+/* Blended sprites must be drawn far to near. The instance buffer is rewritten in that order from the list: at most
+   every 250 ms, and only when the lens has moved 25 m (distance to the lens does not change when it only turns). */
+function cloudPuffsSort(force){
+  const P=_cld.puffs; if(!P) return false;
+  let c; try{ c=cloudCamLocal(); }catch(e){ return false; }
+  const now=performance.now();
+  if(!force&&(now-P.sortT<250||(P.sortAt&&Math.hypot(c.e-P.sortAt.e,c.n-P.sortAt.n,c.y-P.sortAt.y)<25))) return false;
+  const L=P.list, n=L.length, D=_cld.deck, dc=P.dc||{e:0,n:0}, g=P.mesh.geometry, dist=new Float64Array(n), idx=new Array(n);
+  for(let k=0;k<n;k++){ const p=L[k]; idx[k]=k; dist[k]=Math.hypot(p.x+dc.e-c.e, p.ft*0.3048*VE-c.y, p.y+dc.n-c.n); }
+  idx.sort((a,b)=>dist[b]-dist[a]);
+  const ip=g.attributes.iPos.array, ir=g.attributes.iR.array, ih=g.attributes.iH.array;
+  for(let k=0;k<n;k++){ const p=L[idx[k]], ly=D.layers[p.li];
+    ip[k*3]=p.x; ip[k*3+1]=p.ft*0.3048*VE; ip[k*3+2]=p.y; ir[k]=p.r;
+    ih[k]=ly?Math.max(0,Math.min(1,(p.ft-ly.baseFt)/Math.max(1,ly.topFt-ly.baseFt))):0.5; }
+  g.attributes.iPos.needsUpdate=g.attributes.iR.needsUpdate=g.attributes.iH.needsUpdate=true;
+  g.instanceCount=n; P.sortT=now; P.sortAt={e:c.e, n:c.n, y:c.y}; return true;
+}
+function cloudPuffsUpdate(d){
+  if(!_cld.puffs) cloudPuffsInit();
+  const P=_cld.puffs, E=CloudDeck.EXTENT_M, wrap=v=>v-E*Math.round(v/E);
+  if(!P.dc){ P.dc={e:d.e, n:d.n}; P.prev={e:d.e, n:d.n}; }
+  else { P.dc.e+=wrap(d.e-P.prev.e); P.dc.n+=wrap(d.n-P.prev.n); P.prev={e:d.e, n:d.n}; }
+  let c; try{ c=cloudCamLocal(); }catch(e){ return; }
+  if(!isFinite(c.e)||!isFinite(c.n)||!isFinite(c.y)) return;
+  const at={e:c.e-P.dc.e, n:c.n-P.dc.n};
+  if(P.ver!==_cld.ver||!P.at||Math.hypot(at.e-P.at.e, at.n-P.at.n)>CLD_PUFF_MOVE){
+    const k={e:Math.round(P.dc.e/E), n:Math.round(P.dc.n/E)};   // keep the drift near zero: the pattern repeats every E
+    P.dc.e-=k.e*E; P.dc.n-=k.n*E; cloudPuffsBuild({e:c.e-P.dc.e, n:c.n-P.dc.n});
+  }
+  const u=P.mesh.material.uniforms; u.uDrift.value.set(P.dc.e, P.dc.n); u.uCamPos.value.set(c.e, c.y, -c.n);
+  /* How far the puffs really reach ahead of the lens: the set covers reachedM round its build centre, and the lens has
+     moved since. The puff fade and the sheet hand-over both use this; it drops at once and grows back gently after a
+     rebuild (2.5 km/s), so no clear band opens ahead and nothing pops in at a rebuild. */
+  const tgt=Math.max(0,P.reachedM-Math.hypot(c.e-P.dc.e-P.at.e, c.n-P.dc.n-P.at.n)), now=performance.now();
+  if(!(P.reachShown>=0)||tgt<P.reachShown) P.reachShown=tgt; else P.reachShown=Math.min(tgt,P.reachShown+2.5*Math.min(100,Math.max(0,now-(P.reachT||now))));
+  P.reachT=now; u.uReach.value=P.reachShown;
+  u.uNight.value=NIGHT_ON?1:0; cloudSunDir(u.uSunDir.value); cloudPuffsSort(false);
+  // an overcast between the lens and a puff hides it: clip puff centres beyond the nearest OVC above and below the lens
+  const cft=c.y/(0.3048*VE); let lo=-1e9, hi=1e9;
+  for(const L of _cld.deck.layers){ if(L.cover!=='OVC') continue;
+    if(L.baseFt>=cft) hi=Math.min(hi,L.baseFt*0.3048*VE); else if(L.topFt<=cft) lo=Math.max(lo,L.topFt*0.3048*VE); }
+  u.uClip.value.set(lo,hi);
+}
+/* FEW/SCT/BKN sheets show only beyond the puffs: they fade in over the last 2 km of the puffs' reach, measured from
+   the lens's ground point, so near the lens the puffs are the cloud and far off the sheets carry it to the horizon.
+   OVC sheets keep (0,0): no inner cut, an overcast stays a lid. */
+function cloudSheetsInner(){
+  const P=_cld.puffs, D=_cld.deck, SL=5; if(!P||!D) return;
+  let c; try{ c=cloudCamLocal(); }catch(e){ return; }
+  const R=P.reachShown>=0?P.reachShown:P.reachedM, kids=_cld.group.children;
+  for(let k=0;k<kids.length;k++){ const L=D.layers[Math.floor(k/SL)], u=kids[k].material.uniforms;
+    if(L&&L.cover!=='OVC'&&R>0) u.uInner.value.set(R-2000,R); else u.uInner.value.set(0,0);
+    if(isFinite(c.e)&&isFinite(c.n)) u.uCam.value.set(c.e,c.n); }
+}
+/* test hooks: where a point of the cloud frame lands on screen (CSS px), and puff instance i's projected corners */
+function __cuProj(x,y,z){ const v=new THREE.Vector4(x,y,z,1).applyMatrix4(_cld.lastP), cv=map.getCanvas();
+  return [(v.x/v.w+1)/2*cv.clientWidth, (1-v.y/v.w)/2*cv.clientHeight]; }
+function __cuQuad(i){ const P=_cld.puffs, g=P.mesh.geometry, a=g.attributes.iPos.array, R=g.attributes.iR.array[i], u=P.mesh.material.uniforms;
+  const c=new THREE.Vector3(a[i*3]+u.uDrift.value.x, a[i*3+1], -(a[i*3+2]+u.uDrift.value.y)), d=c.clone().sub(u.uCamPos.value).normalize();
+  const up=Math.abs(d.y)>0.999?new THREE.Vector3(0,0,-1):new THREE.Vector3(0,1,0), r=new THREE.Vector3().crossVectors(d,up).normalize(), w=new THREE.Vector3().crossVectors(r,d);
+  const pts=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([x,y])=>{ const p=c.clone().addScaledVector(r,x*R).addScaledVector(w,y*R); return __cuProj(p.x,p.y,p.z); });
+  return {c:__cuProj(c.x,c.y,c.z), pts}; }
+function __cuSheetA(k,d){ const v=_cld.group.children[k].material.uniforms.uInner.value; if(!(v.y>0)) return 1;
+  const t=Math.max(0,Math.min(1,(d-v.x)/(v.y-v.x))); return t*t*(3-2*t); }
 /* Drawn by the aircraft layer AFTER the aircraft (same renderer and camera), so an aircraft inside or behind the deck
    is hidden by it. Also decides the white-out from where the camera is. */
 function drawClouds(rd,cam,M0){
@@ -1006,6 +1147,8 @@ function drawClouds(rd,cam,M0){
   const mc=maplibregl.MercatorCoordinate.fromLngLat([SITE.lon,SITE.lat],_cld.fieldM*VE), s=mc.meterInMercatorCoordinateUnits();
   const L=new THREE.Matrix4().makeTranslation(mc.x,mc.y,mc.z).scale(new THREE.Vector3(s,-s,s)).multiply(new THREE.Matrix4().makeRotationX(Math.PI/2));
   cam.projectionMatrix=new THREE.Matrix4().fromArray(M0).multiply(L);
+  (_cld.lastP||(_cld.lastP=new THREE.Matrix4())).copy(cam.projectionMatrix);
+  cloudPuffsUpdate(d); cloudSheetsInner();
   rd.resetState(); rd.render(_cld.scene,cam);
   let ins=-1, dens=0;
   try{ const t=map.transform, ll=t.getCameraLngLat(), ft=(t.getCameraAltitude()/VE-_cld.fieldM)/0.3048;   // MapLibre: where the lens is
@@ -1564,6 +1707,20 @@ function sunElevation(lat,lon,when){
   const ha=((gmst*15+lon)*rad)-Math.atan2(Math.cos(eps)*Math.sin(lam),Math.cos(lam));
   return Math.asin(Math.sin(lat*rad)*Math.sin(dec)+Math.cos(lat*rad)*Math.cos(dec)*Math.cos(ha))/rad;
 }
+/* CU (11 Dec 2026): the sun's bearing (degrees true, 0..360) - same terms as sunElevation - so a cloud is lit on the
+   side that faces it. window.__PILNK_SUN_AZ pins it for tests. */
+function sunAzimuth(lat,lon,when){
+  const d=when||new Date(), rad=Math.PI/180;
+  const t=(d.getTime()/86400000)+2440587.5-2451545.0;
+  const L=(280.460+0.9856474*t)%360, g=((357.528+0.9856003*t)%360)*rad;
+  const lam=(L+1.915*Math.sin(g)+0.020*Math.sin(2*g))*rad, eps=(23.439-0.0000004*t)*rad;
+  const dec=Math.asin(Math.sin(eps)*Math.sin(lam));
+  const gmst=(18.697374558+24.06570982441908*t)%24;
+  const ha=((gmst*15+lon)*rad)-Math.atan2(Math.cos(eps)*Math.sin(lam),Math.cos(lam));
+  const az=Math.atan2(-Math.sin(ha), Math.tan(dec)*Math.cos(lat*rad)-Math.sin(lat*rad)*Math.cos(ha))/rad;
+  return ((az%360)+360)%360;
+}
+function sunAzNow(){ const p=window.__PILNK_SUN_AZ; if(typeof p==='number'&&isFinite(p)) return p; return sunAzimuth(SITE.lat,SITE.lon); }
 function isNight(){
   if(_q.get('citylights')==='on') return true;                  // city lights forced on (screenshots): the map is dark too, whatever the saved theme
   const q=_q.get('theme');
@@ -1831,6 +1988,16 @@ async function boot(){
     antialias:true, attributionControl:{compact:false},
     maxTileCacheSize:600,   // keep tiles the camera just swept past
     centerClampedToGround:false });   // with terrain on, MapLibre otherwise snaps the look-at point back to ground every frame — the chase camera would sink to 100 m AGL
+  /* Map detail with distance (AJ 13 Dec 2026): MapLibre's default pitch LOD (4 zoom levels, ratio 3) dropped the ground a
+     few km out to z9-z11 tiles with almost no streets - the pale patches. 6 levels / ratio 12 keeps street detail far out.
+     ?lod=a,b overrides for trying values (a 1-10, b 1-50); anything else falls back to 6,12. */
+  const LOD=(()=>{ const m=/^(\d+),(\d+(?:\.\d+)?)$/.exec(_q.get('lod')||''); const a=m?+m[1]:0, b=m?+m[2]:0;
+    return (m&&a>=1&&a<=10&&b>=1&&b<=50)?[a,b]:[6,12]; })();
+  /* MapLibre sets the LOD on sources that already exist, so each tile source gets it as it arrives (map tiles, terrain,
+     satellite). Calling it once here, before the style loaded, did nothing. */
+  const _lodDone=new Set();
+  map.on('sourcedata',e=>{ const id=e.sourceId; if(!id||_lodDone.has(id)||!map.setSourceTileLodParams||!map.getSource(id)) return;
+    _lodDone.add(id); try{ map.setSourceTileLodParams(LOD[0],LOD[1],id); }catch(err){} });
   map.on('load',()=>{
     map.addSource('dem',{type:'raster-dem', tiles:['pilnk://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], encoding:'terrarium', tileSize:256, maxzoom:DEM_MAX, attribution:'Elevation: AWS Terrain Tiles'});
     /* DEM maxzoom is DEM_MAX (15 by default — see its declaration for why lower is not cheaper). */
@@ -2219,11 +2386,15 @@ function chaseBack(span,zoom){ const k=Math.min(1,span/36); return Math.max(Math
    the map's own scroll/pinch/drag are turned off — otherwise a pinch fights the camera and loses. */
 function mapGestures(on){ if(!map)return;
   for(const g of ['scrollZoom','touchZoomRotate','dragPan','dragRotate','touchPitch','keyboard','doubleClickZoom']){
-    try{ on?map[g].enable():map[g].disable(); }catch(e){}
+    /* 12 Dec 2026: zoom always goes to the screen centre, which Free keeps on the aircraft - zooming toward the pointer let a
+       moving aircraft slide out of the zoom. The map's own wheel zoom stays off even in Free: it holds the point it zooms
+       about for a whole burst of wheel clicks, so it undid the follow and left the aircraft hundreds of metres off
+       centre. The page's wheel handler zooms in Free instead (below). */
+    try{ (on&&g!=='scrollZoom')?map[g].enable(g==='touchZoomRotate'?{around:'center'}:undefined):map[g].disable(); }catch(e){}
   }
 }
 document.querySelectorAll('.cambtn[data-cam]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.cambtn[data-cam]').forEach(x=>x.classList.remove('on'));b.classList.add('on');camMode=b.dataset.cam;
-  mapGestures(camMode==='free'); }));
+  mapGestures(camMode==='free'); freeAimWanted=camMode==='free'&&!freeAim(); }));
 /* ---------- orbit camera (5 Oct 2026) ----------
    Chase, but you choose where to stand: drag sideways to go right round the aircraft (nose-on included), drag
    up/down for height, wheel or pinch for distance (the same chaseZoom). It still follows the aircraft on the chase
@@ -2254,7 +2425,12 @@ function zoomStep(f){   // f > 1 = closer
   else chaseZoom=Math.max(0.2,Math.min(6,chaseZoom*f));
 }
 // wheel = chase distance / tower zoom while the camera is on rails
-document.getElementById('map').addEventListener('wheel',e=>{ if(camMode==='free')return; e.preventDefault();
+// in Free the wheel zooms the map about its centre (the aircraft), in steps that suit a mouse notch or a touchpad
+document.getElementById('map').addEventListener('wheel',e=>{ e.preventDefault();
+  if(camMode==='free'){ if(!map)return; const dy=e.deltaY*(e.deltaMode===1?33:e.deltaMode===2?600:1);
+    /* elevation too: with terrain on, a zoom without one puts the map centre back on the ground - the camera dropped
+       ~1 km below the aircraft and it vanished (AJ 12 Dec 2026) */
+    map.jumpTo({zoom:Math.max(map.getMinZoom(),Math.min(map.getMaxZoom(),map.getZoom()-dy/300)), elevation:map.getCenterElevation()}); return; }
   zoomStep(e.deltaY>0?0.8:1.25); },{passive:false});
 /* pinch does the same on a touchscreen — two fingers, distance between them drives the same control */
 (function(){ const el=document.getElementById('map'); let d0=null;
@@ -2279,10 +2455,30 @@ document.getElementById('map').addEventListener('wheel',e=>{ if(camMode==='free'
    moves by exactly as far as the aircraft did - your zoom, tilt, rotation and any panning are kept as they are. Never
    while the map is being dragged or zoomed: the next frame catches up. A different aircraft starts fresh. */
 let freePrev=null;
-function freeFollow(ac){ if(!ac) return; if(!freePrev||freePrev.key!==ac.key){ freePrev={lon:ac.lon,lat:ac.lat,key:ac.key}; return; }
+/* 12 Dec 2026 (AJ: "the plane is tiny and the zoom wheel can't zoom enough"): the height follows too - the map centre sits
+   at the aircraft's height, and a descent left it behind, above the aircraft, so zooming in stopped short of it. */
+function freeFollow(ac){ if(!ac) return; if(!freePrev||freePrev.key!==ac.key){ freePrev={lon:ac.lon,lat:ac.lat,alt:ac.altM,key:ac.key}; return; }
   if(map.isMoving()) return;
-  const c=map.getCenter(); map.jumpTo({center:[c.lng+(ac.lon-freePrev.lon), c.lat+(ac.lat-freePrev.lat)]}); freePrev.lon=ac.lon; freePrev.lat=ac.lat;
+  /* framed by Free before its model had loaded (the stand-in is 36 m): keep the same framing at the real size */
+  const z=(freePrev.span!=null&&freePrev.span!==acSpan)?map.getZoom()+Math.log2(chaseBack(freePrev.span,chaseZoom)/chaseBack(acSpan,chaseZoom)):map.getZoom();
+  if(freePrev.span!=null) freePrev.span=acSpan;
+  const c=map.getCenter(); map.jumpTo({center:[c.lng+(ac.lon-freePrev.lon), c.lat+(ac.lat-freePrev.lat)], elevation:map.getCenterElevation()+(ac.altM-freePrev.alt)*VE, zoom:Math.min(map.getMaxZoom(),z)});
+  freePrev.lon=ac.lon; freePrev.lat=ac.lat; freePrev.alt=ac.altM;
 }
+/* Pressing Free starts on the aircraft (12 Dec 2026). Free used to keep whatever the last shot left: from the tower that was
+   4 km away through the narrow tower lens with the model still 3x, and from the chase the look-at trails a moving aircraft,
+   so the map centre - where every zoom goes - was off it. Now the aircraft is the centre, at its own height, at the chase
+   distance, seen from the current bearing and tilt; the normal lens and true model size come back. No aircraft yet: the
+   first one is framed when it arrives (freeAimWanted). */
+let freeAimWanted=false;
+/* No isStyleLoaded() check: MapLibre says false whenever a tile is still loading (most of the time here), and moving the
+   camera doesn't need the tiles - waiting for it made Free aim late and yank the camera after you had moved it. */
+function freeAim(){ const a=aircraft; if(!a||!map) return false;
+  map.setVerticalFieldOfView(FOV_DEFAULT); modelWant=1; modelScale=1;
+  const back=chaseBack(acSpan,chaseZoom), br=map.getBearing()*D2R, p=Math.max(5,map.getPitch())*D2R, alt=a.altM*VE;
+  const horiz=back*Math.sin(p), up=back*Math.cos(p);
+  aimCamera(a.lon-Math.sin(br)*horiz/mPerLon, a.lat-Math.cos(br)*horiz/mPerLat, alt+up, a.lon,a.lat,alt);
+  freePrev={lon:a.lon,lat:a.lat,alt:a.altM,key:a.key,span:acSpan}; return true; }
 function aimCamera(fromLon,fromLat,fromAlt,toLon,toLat,toAlt){
   // MapLibre has no free-camera API (that's Mapbox) — derive center/zoom/pitch/bearing from a from→to pair instead.
   // Pitch is clamped to maxPitch (85°): the camera can never look *up*, so a tower shot at an aircraft above the
@@ -2306,7 +2502,7 @@ function tick(){
     return;
   }
   lastSeenT=performance.now(); idle=false;
-  if(camMode==='free'){ freeFollow(aircraft); map.triggerRepaint(); return; }
+  if(camMode==='free'){ if(freeAimWanted) freeAimWanted=!freeAim(); freeFollow(aircraft); map.triggerRepaint(); return; }
   freePrev=null;
   const a=aircraft;
   /* Director cut, chase → tower. Measured as height above the field, not distance from the airport

@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PiLNK Radar</title>
+<!-- PiLNK radar scope (AJ + Brain Trust, 13 Dec 2026). The dashboard's 4th map layer (in an iframe, ?embed=1),
+     and a page of its own for a kiosk or TV. Canvas 2D only - no WebGL - so it runs on any Pi browser. -->
+<style>
+  html,body{margin:0;height:100%;background:rgb(2,8,5);overflow:hidden;}
+  #scope{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:crosshair;}
+  #rdCtl{position:fixed;top:10px;right:10px;display:flex;flex-direction:column;align-items:flex-end;gap:5px;
+    font-family:'DejaVu Sans Mono','Share Tech Mono',Menlo,Consolas,monospace;font-size:11px;z-index:2;}
+  #rdCtl .row{display:flex;gap:3px;align-items:center;}
+  #rdCtl .lbl{color:rgb(40,130,70);margin-right:4px;letter-spacing:0.08em;}
+  #rdCtl button{background:rgba(2,14,8,0.85);color:rgb(80,200,120);border:1px solid rgb(25,90,50);border-radius:3px;
+    font:inherit;padding:3px 7px;cursor:pointer;letter-spacing:0.06em;}
+  #rdCtl button.on{background:rgb(25,90,50);color:rgb(170,255,195);border-color:rgb(60,190,100);}
+  #rdCtl button:focus-visible{outline:2px solid rgb(150,255,180);outline-offset:1px;}
+  #rdClose{display:none;}
+  body.embed #rdClose{display:inline-block;}
+</style>
+</head>
+<body>
+<canvas id="scope" aria-label="Radar scope of the live aircraft around this receiver" role="img"></canvas>
+<div id="rdCtl" aria-label="Radar settings">
+  <div class="row"><span class="lbl">RNG</span>
+    <button data-range="10">10</button><button data-range="25">25</button><button data-range="50">50</button><button data-range="100">100</button></div>
+  <div class="row"><span class="lbl">SWEEP</span>
+    <button data-sweep="classic" title="Blips move when the sweep passes them, like a real scope">CLASSIC</button><button data-sweep="live" title="Blips move all the time and glow as the sweep passes">LIVE</button></div>
+  <div class="row"><span class="lbl">CENTRE</span>
+    <button data-centre="airport">AIRPORT</button><button data-centre="rx" title="Only on your own node's dashboard">MY RECEIVER</button></div>
+  <div class="row"><button id="rdCrt" title="Scanlines and a darker edge, like an old tube">CRT</button>
+    <button id="rdClose" title="Back to the map (Esc)">&#10005; MAP</button></div>
+</div>
+<script src="/static/radar-scope.js?v=rd1"></script>
+<script>
+(function () {
+  'use strict';
+  var RS = window.RadarScope;
+  var EMBED = /[?&]embed=1\b/.test(location.search);
+  if (EMBED) document.body.classList.add('embed');
+  var G = { bg: 'rgb(2,8,5)', ring: 'rgb(25,90,50)', ringTxt: 'rgb(40,130,70)', outer: 'rgb(50,170,90)', brg: 'rgb(60,190,100)',
+    cross: 'rgb(18,60,34)', sweep: '60,200,110', blip: '90,255,140', cs: 'rgb(150,255,180)', l2: 'rgb(80,200,120)',
+    leader: 'rgb(70,200,110)', rwy: 'rgb(120,255,160)', red: '255,70,70' };
+  var FONT = "'DejaVu Sans Mono','Share Tech Mono',Menlo,Consolas,monospace";
+  var PERIOD = 4;           // seconds per sweep turn
+  var FPS_MS = 33;          // ~30 frames a second, no more
+  var POLL_MS = 2000, FETCH_MS = 5000, STALE_MS = 12000;
+  var TRAIL_KEEP = 360, TRAIL_GAP = 3;
+
+  // ── settings (this browser only) ──────────────────────────────────────
+  var PREF_KEY = 'pilnk-radar';
+  var prefs = (function () { try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; } catch (e) { return {}; } })();
+  var S = { range: RS.cleanRange(prefs.range), sweep: prefs.sweep === 'live' ? 'live' : 'classic',
+    centre: prefs.centre === 'rx' ? 'rx' : 'airport', crt: prefs.crt !== false };
+  function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(S)); } catch (e) {} }
+
+  // ── where the scope is centred ────────────────────────────────────────
+  var ap = null, rx = null;   // the airport {icao,name,lat,lon,runways} and this receiver {lat,lon}
+  function num(v) { if (v === null || v === undefined || v === '') return null; v = Number(v); return isFinite(v) ? v : null; }
+  function cleanAp(a) {
+    if (!a || num(a.lat) === null || num(a.lon) === null) return null;
+    var rw = Array.isArray(a.runways) ? a.runways.slice(0, 12).filter(function (r) {
+      return r && [r.le_lat, r.le_lon, r.he_lat, r.he_lon].every(function (v) { return num(v) !== null; }); }) : [];
+    return { icao: String(a.icao || '').slice(0, 8), name: String(a.name || '').slice(0, 80), lat: +a.lat, lon: +a.lon,
+      runways: rw.map(function (r) { return { a: [+r.le_lat, +r.le_lon], b: [+r.he_lat, +r.he_lon] }; }) };
+  }
+  function cleanRx(r) { return r && num(r.lat) !== null && num(r.lon) !== null ? { lat: +r.lat, lon: +r.lon } : null; }
+  function centre() {
+    if (S.centre === 'rx' && rx) return { c: rx, mode: 'rx' };
+    if (ap) return { c: ap, mode: 'airport' };
+    if (rx) return { c: rx, mode: 'none' };
+    return null;
+  }
+  function titleNow() { var c = centre(); return !c ? 'RADAR' : c.mode === 'rx' ? RS.title(null, 'rx') : c.mode === 'airport' ? RS.title(ap, 'airport') : 'RADAR'; }
+
+  // ── canvas + the static scope face (drawn once per size / range / centre change) ──
+  var cv = document.getElementById('scope'), ctx = cv.getContext('2d');
+  var face = document.createElement('canvas'), crtLayer = document.createElement('canvas');
+  var W = 0, H = 0, DPR = 1, CX = 0, CY = 0, R = 100, FS = 12, dirty = true;
+  function layout() {
+    DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+    W = window.innerWidth; H = window.innerHeight;
+    [cv, face, crtLayer].forEach(function (c) { c.width = Math.round(W * DPR); c.height = Math.round(H * DPR); });
+    cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    FS = Math.max(10, Math.min(16, Math.round(Math.min(W, H) / 52)));
+    R = Math.max(60, Math.min(W, H) / 2 - FS * 3.2);
+    CX = W / 2; CY = H / 2 + FS * 0.4;
+    dirty = true;
+  }
+  function drawFace() {
+    var f = face.getContext('2d'); f.setTransform(DPR, 0, 0, DPR, 0, 0);
+    f.fillStyle = G.bg; f.fillRect(0, 0, W, H);
+    var gr = f.createRadialGradient(CX, CY, 0, CX, CY, R);
+    gr.addColorStop(0, 'rgba(10,40,22,1)'); gr.addColorStop(0.75, 'rgba(6,24,13,1)'); gr.addColorStop(1, 'rgba(4,14,8,1)');
+    f.fillStyle = gr; f.beginPath(); f.arc(CX, CY, R, 0, Math.PI * 2); f.fill();
+    f.strokeStyle = G.cross; f.lineWidth = 1;
+    f.beginPath(); f.moveTo(CX - R, CY); f.lineTo(CX + R, CY); f.moveTo(CX, CY - R); f.lineTo(CX, CY + R); f.stroke();
+    f.font = Math.round(FS * 0.85) + 'px ' + FONT; f.textBaseline = 'top'; f.textAlign = 'left';
+    RS.rings(S.range).forEach(function (nm) {
+      var r = nm / S.range * R;
+      f.strokeStyle = G.ring; f.lineWidth = 1.2; f.beginPath(); f.arc(CX, CY, r, 0, Math.PI * 2); f.stroke();
+      f.fillStyle = G.ringTxt; f.fillText(String(nm), CX + 5, CY - r + 3);
+    });
+    f.strokeStyle = G.outer; f.lineWidth = 2.5; f.beginPath(); f.arc(CX, CY, R, 0, Math.PI * 2); f.stroke();
+    f.font = FS + 'px ' + FONT; f.textAlign = 'center'; f.textBaseline = 'middle';
+    for (var d = 0; d < 360; d += 5) {
+      var a = (d - 90) * Math.PI / 180, l = d % 30 === 0 ? FS * 0.9 : FS * 0.45;
+      f.strokeStyle = G.outer; f.lineWidth = d % 30 === 0 ? 1.6 : 1;
+      f.beginPath(); f.moveTo(CX + (R - l) * Math.cos(a), CY + (R - l) * Math.sin(a)); f.lineTo(CX + R * Math.cos(a), CY + R * Math.sin(a)); f.stroke();
+      if (d % 30 === 0) { f.fillStyle = G.brg; f.fillText(('00' + d).slice(-3), CX + (R + FS * 1.5) * Math.cos(a), CY + (R + FS * 1.5) * Math.sin(a)); }
+    }
+    var c = centre(); drawnRunways = 0;
+    if (c && ap && c.mode !== 'none') {
+      f.strokeStyle = G.rwy; f.lineWidth = Math.max(2, R / 260); f.lineCap = 'round';
+      ap.runways.forEach(function (rw) {
+        var p1 = RS.project(c.c, rw.a[0], rw.a[1]), p2 = RS.project(c.c, rw.b[0], rw.b[1]);
+        if (Math.hypot(p1.e, p1.n) > S.range) return;
+        var s1 = RS.toScreen(p1.e, p1.n, CX, CY, R, S.range), s2 = RS.toScreen(p2.e, p2.n, CX, CY, R, S.range);
+        f.beginPath(); f.moveTo(s1.x, s1.y); f.lineTo(s2.x, s2.y); f.stroke(); drawnRunways++;
+      });
+    }
+    // the tube finish: scanlines every 4 px (~12 % darker) and a dark edge
+    var k = crtLayer.getContext('2d'); k.setTransform(1, 0, 0, 1, 0, 0); k.clearRect(0, 0, crtLayer.width, crtLayer.height);
+    k.fillStyle = 'rgba(0,0,0,0.12)';
+    for (var y = 0; y < crtLayer.height; y += Math.round(4 * DPR)) k.fillRect(0, y, crtLayer.width, Math.max(1, Math.round(DPR)));
+    var vg = k.createRadialGradient(CX * DPR, CY * DPR, R * 0.9 * DPR, CX * DPR, CY * DPR, Math.max(W, H) * 0.75 * DPR);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.65)');
+    k.fillStyle = vg; k.fillRect(0, 0, crtLayer.width, crtLayer.height);
+    dirty = false;
+  }
+  var drawnRunways = 0;
+
+  // ── traffic ────────────────────────────────────────────────────────────
+  var trails = new RS.Trails(TRAIL_KEEP), lastTrail = {};
+  var planes = {};   // hex -> { a, lat, lon, shown:{lat,lon} }
+  function hexOf(a) { var h = String(a && a.hex || '').toLowerCase(); return /^[0-9a-f~]{6,7}$/.test(h) ? h : null; }
+  function take(list) {
+    var now = Date.now() / 1000, seen = {};
+    (list || []).forEach(function (a) {
+      var h = hexOf(a); if (!h || num(a.lat) === null || num(a.lon) === null) return;
+      if (a.seen_pos != null && a.seen_pos > 60) return;
+      seen[h] = 1;
+      var p = planes[h] || (planes[h] = { shown: null });
+      p.a = a; p.lat = +a.lat; p.lon = +a.lon;
+      if (!p.shown) p.shown = { lat: p.lat, lon: p.lon };
+      if (!lastTrail[h] || now - lastTrail[h] >= TRAIL_GAP) { trails.add(h, p.lat, p.lon, now); lastTrail[h] = now; }
+    });
+    for (var h in planes) if (!seen[h]) { delete planes[h]; delete lastTrail[h]; }
+    trails.keepOnly(Object.keys(planes).concat(Object.keys(seeded)));
+    trails.prune(now);
+  }
+  var seeded = {};   // hexes with seeded history that have not shown up in the live feed yet
+  function seed(tr) {
+    var now = Date.now() / 1000;
+    Object.keys(tr || {}).forEach(function (k) {
+      var h = String(k).toLowerCase(); if (!/^[0-9a-f~]{6,7}$/.test(h)) return;
+      (Array.isArray(tr[k]) ? tr[k] : []).forEach(function (pt) {
+        if (pt && num(pt.lat) !== null && num(pt.lon) !== null && num(pt.t) !== null && pt.t >= now - TRAIL_KEEP) trails.add(h, +pt.lat, +pt.lon, +pt.t);
+      });
+      if (trails.get(h).length) seeded[h] = 1;
+    });
+    setTimeout(function () { seeded = {}; }, 10000);
+  }
+  var pollTimer = null, inFlight = false, lastOk = Date.now(), stale = false;
+  function poll() {
+    clearTimeout(pollTimer); pollTimer = null;
+    if (document.hidden || inFlight) return;
+    inFlight = true;
+    var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    var guard = setTimeout(function () { if (ac) ac.abort(); }, FETCH_MS);   // a stalled request is given up
+    fetch('/flights', { cache: 'no-store', signal: ac ? ac.signal : undefined })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (d) { take(d && d.aircraft); lastOk = Date.now(); stale = false; })
+      .catch(function () {
+        if (Date.now() - lastOk > STALE_MS) { planes = {}; lastTrail = {}; stale = true; }   // old blips would be lies
+      })
+      .then(function () { clearTimeout(guard); inFlight = false; if (!document.hidden && !pollTimer) pollTimer = setTimeout(poll, POLL_MS); });
+  }
+
+  // ── one frame ──────────────────────────────────────────────────────────
+  var T = { frames: 0, blips: {}, labels: [], sweep: 0, drawMs: 0 }, prevSweep = null, msHist = [];
+  var hover = null, sel = null;
+  function sweepNow() { return ((Date.now() / 1000) % PERIOD) / PERIOD * 360; }
+  function crossed(a, b, brg) {   // did the sweep go from a to b (clockwise) past brg?
+    var span = ((b - a) + 360) % 360, off = ((brg - a) + 360) % 360; return off <= span;
+  }
+  // The zone as people say it (NZDT, BST, EST), not "GMT+13": the first locale that names it wins.
+  var TZ = (function () {
+    var d = new Date(), out = '';
+    [navigator.language, 'en-US', 'en-GB', 'en-AU', 'en-NZ'].some(function (loc) {
+      try {
+        var v = new Intl.DateTimeFormat(loc, { timeZoneName: 'short' }).formatToParts(d).filter(function (p) { return p.type === 'timeZoneName'; })[0].value;
+        v = String(v).replace(/[^A-Za-z0-9+\-]/g, '').toUpperCase().slice(0, 7);
+        if (!out) out = v;
+        if (v && !/^(GMT|UTC)[+-]/.test(v)) { out = v; return true; }
+      } catch (e) {}
+      return false;
+    });
+    return out;
+  })();
+  function timeText() {
+    var d = new Date(), m = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'][d.getMonth()];
+    return d.getDate() + ' ' + m + ' ' + d.getFullYear() + '  ' + ('0' + d.getHours()).slice(-2) + ('0' + d.getMinutes()).slice(-2) + (TZ ? ' ' + TZ : '');
+  }
+  function draw() {
+    var t0 = performance.now();
+    if (dirty) drawFace();
+    var c = centre(), sw = sweepNow();
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(face, 0, 0); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    // sweep: a ~70 degree wedge, ~27 % at the leading edge fading to nothing
+    var N = 28, span = 70;
+    for (var i = 0; i < N; i++) {
+      var a1 = (sw - i * span / N - 90) * Math.PI / 180, a0 = (sw - (i + 1) * span / N - 90) * Math.PI / 180;
+      ctx.fillStyle = 'rgba(' + G.sweep + ',' + (0.27 * Math.pow(1 - i / N, 2)).toFixed(3) + ')';
+      ctx.beginPath(); ctx.moveTo(CX, CY); ctx.arc(CX, CY, R, a0, a1); ctx.closePath(); ctx.fill();
+    }
+    var la = (sw - 90) * Math.PI / 180;
+    ctx.strokeStyle = 'rgba(' + G.sweep + ',0.55)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(CX, CY); ctx.lineTo(CX + R * Math.cos(la), CY + R * Math.sin(la)); ctx.stroke();
+
+    var blips = {}, cands = [], flashOn = Math.floor(Date.now() / 250) % 2 === 0, nowS = Date.now() / 1000;
+    if (c) {
+      for (var h in planes) {
+        var p = planes[h], a = p.a;
+        var cur = RS.project(c.c, p.lat, p.lon), curBrg = RS.bearing(cur.e, cur.n);
+        if (S.sweep === 'live') p.shown = { lat: p.lat, lon: p.lon };
+        else if (prevSweep !== null && crossed(prevSweep, sw, curBrg)) p.shown = { lat: p.lat, lon: p.lon };
+        var sh = RS.project(c.c, p.shown.lat, p.shown.lon), d = Math.hypot(sh.e, sh.n);
+        if (d > S.range) continue;
+        var brg = RS.bearing(sh.e, sh.n), lum = RS.phosphor(brg, sw);
+        var em = RS.emergency(a);
+        if (S.sweep === 'live' || em) lum = Math.max(0.6, lum);   // an emergency never fades out
+        var s = RS.toScreen(sh.e, sh.n, CX, CY, R, S.range);
+        var col = em ? G.red : G.blip, hot = (h === hover || h === sel);
+        // the trail: small dots, bright to dim with age
+        var tr = trails.get(h), tn = tr.length;
+        for (var k = 0; k < tn - 1; k++) {
+          var q = RS.project(c.c, tr[k].lat, tr[k].lon); if (Math.hypot(q.e, q.n) > S.range) continue;
+          var qs = RS.toScreen(q.e, q.n, CX, CY, R, S.range), age = (nowS - tr[k].t) / TRAIL_KEEP;
+          var al = Math.max(0.08, (1 - Math.min(1, age)) * (hot ? 0.95 : 0.7));
+          ctx.fillStyle = 'rgba(' + (em ? G.red : '0,200,110') + ',' + al.toFixed(3) + ')';
+          ctx.fillRect(qs.x - (hot ? 2 : 1.5), qs.y - (hot ? 2 : 1.5), hot ? 4 : 3, hot ? 4 : 3);
+        }
+        var on = em ? flashOn : true, bl = on ? lum : lum * 0.45;
+        var rr = Math.max(3, R / 120);
+        ctx.fillStyle = 'rgba(' + col + ',' + (0.22 * bl).toFixed(3) + ')';   // the soft glow behind the blip
+        ctx.beginPath(); ctx.arc(s.x, s.y, rr * 2.4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(' + col + ',' + bl.toFixed(3) + ')';
+        ctx.beginPath(); ctx.arc(s.x, s.y, rr, 0, Math.PI * 2); ctx.fill();
+        if (hot) { ctx.strokeStyle = 'rgba(' + col + ',0.9)'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(s.x, s.y, rr * 3, 0, Math.PI * 2); ctx.stroke(); }
+        blips[h] = { x: s.x, y: s.y, e: sh.e, n: sh.n, feedE: cur.e, d: d, emerg: em, flashOn: on, lum: lum };
+        if (RS.shouldLabel(a, d)) {
+          var lines = [RS.callsign(a) || h.toUpperCase(), RS.flightLevel(a.alt_baro) + (RS.cleanText(a.t, 4) ? ' ' + RS.cleanText(a.t, 4) : '')];
+          if (em) lines.push('EMERG ' + em);
+          cands.push({ id: h, x: s.x, y: s.y, r: d, lines: lines, em: em, lum: lum, on: on });
+        }
+      }
+    }
+    // data blocks: outermost first; a clash moves to another corner, else the tag waits for a quieter moment
+    var lh = Math.round(FS * 1.15), bw = FS * 0.62 * 9, labels = [];
+    var byId = {}; cands.forEach(function (cd) { byId[cd.id] = cd; });
+    var ph = { w: bw, h: lh * 3, gap: FS * 1.3, box: [2, FS * 3.2, W - 2, H - FS * 2] };
+    RS.placeLabels(cands.map(function (cd) { return { id: cd.id, x: cd.x, y: cd.y, r: cd.r, prio: !!cd.em }; }), ph).forEach(function (pl) {
+      var cd = byId[pl.id], n = cd.lines.length, top = pl.corner % 2 === 0 ? pl.by + (3 - n) * lh : pl.by;
+      var ax = pl.corner < 2 ? pl.bx : pl.bx + bw, ay = pl.corner % 2 === 0 ? top + n * lh : top;
+      var al = Math.max(0.6, cd.lum) * (cd.em && !cd.on ? 0.45 : 1);
+      ctx.globalAlpha = al;
+      ctx.strokeStyle = cd.em ? 'rgb(' + G.red + ')' : G.leader; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(cd.x, cd.y); ctx.lineTo(ax, ay); ctx.stroke();
+      ctx.font = 'bold ' + FS + 'px ' + FONT; ctx.textAlign = pl.corner < 2 ? 'left' : 'right'; ctx.textBaseline = 'top';
+      var tx = pl.corner < 2 ? pl.bx + 3 : pl.bx + bw - 3;
+      cd.lines.forEach(function (ln, j) {
+        ctx.fillStyle = cd.em ? 'rgb(' + G.red + ')' : (j === 0 ? G.cs : G.l2);
+        if (j) ctx.font = Math.round(FS * 0.9) + 'px ' + FONT;
+        ctx.fillText(ln, tx, top + j * lh);
+      });
+      ctx.globalAlpha = 1;
+      labels.push({ hex: pl.id, lines: cd.lines.slice() });
+    });
+    // header + footer
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillStyle = G.cs;
+    ctx.font = 'bold ' + Math.round(FS * 1.15) + 'px ' + FONT; ctx.fillText(titleNow(), 14, 12);
+    ctx.font = Math.round(FS * 0.85) + 'px ' + FONT; ctx.fillStyle = G.ringTxt;
+    ctx.fillText(timeText() + '  ·  RNG ' + S.range + 'NM', 14, 14 + FS * 1.4);
+    ctx.textBaseline = 'bottom';
+    var nT = Object.keys(blips).length;
+    if (stale) { ctx.fillStyle = 'rgb(' + G.red + ')'; ctx.fillText('NO DATA FROM THE NODE  ·  RETRYING', 14, H - 10); ctx.fillStyle = G.ringTxt; }
+    else ctx.fillText(nT + (nT === 1 ? ' TRACK' : ' TRACKS') + '  ·  LIVE ADS-B FROM YOUR PiLNK NODE' + (c ? '' : '  ·  WAITING FOR A LOCATION'), 14, H - 10);
+    ctx.textAlign = 'right'; ctx.fillStyle = G.cs; ctx.font = 'bold ' + FS + 'px ' + FONT; ctx.fillText('PiLNK', W - 14, H - 10);
+    if (S.crt) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(crtLayer, 0, 0); }
+
+    prevSweep = sw;
+    T.frames++; T.blips = blips; T.labels = labels; T.sweep = sw;
+    msHist.push(performance.now() - t0); if (msHist.length > 30) msHist.shift();
+    T.drawMs = msHist.reduce(function (s, v) { return s + v; }, 0) / msHist.length;
+  }
+  var raf = null, lastDraw = 0;
+  function loop(ts) {
+    raf = null;
+    if (document.hidden) return;
+    raf = requestAnimationFrame(loop);   // arm the next frame first, so one bad frame can't stop the scope
+    if (ts - lastDraw >= FPS_MS - 2) {
+      lastDraw = ts;
+      try { if (W && H) draw(); } catch (e) { if (window.console) console.warn('radar frame', e); }
+    }
+  }
+  function start() { if (!raf && !document.hidden) raf = requestAnimationFrame(loop); if (!pollTimer && !document.hidden) poll(); }
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { if (raf) cancelAnimationFrame(raf); raf = null; clearTimeout(pollTimer); pollTimer = null; }
+    else start();
+  });
+
+  // ── controls ───────────────────────────────────────────────────────────
+  function syncButtons() {
+    document.querySelectorAll('[data-range]').forEach(function (b) { b.classList.toggle('on', +b.getAttribute('data-range') === S.range); b.setAttribute('aria-pressed', +b.getAttribute('data-range') === S.range); });
+    document.querySelectorAll('[data-sweep]').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-sweep') === S.sweep); });
+    document.querySelectorAll('[data-centre]').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-centre') === (S.centre === 'rx' && rx ? 'rx' : 'airport')); });
+    var rb = document.querySelector('[data-centre="rx"]'); if (rb) rb.style.display = rx ? '' : 'none';
+    var ab = document.querySelector('[data-centre="airport"]'); if (ab) ab.style.display = ap ? '' : 'none';
+    var cb = document.getElementById('rdCrt'); cb.classList.toggle('on', S.crt); cb.setAttribute('aria-pressed', S.crt);
+  }
+  document.getElementById('rdCtl').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    if (b.hasAttribute('data-range')) { S.range = RS.cleanRange(b.getAttribute('data-range')); dirty = true; }
+    else if (b.hasAttribute('data-sweep')) S.sweep = b.getAttribute('data-sweep') === 'live' ? 'live' : 'classic';
+    else if (b.hasAttribute('data-centre')) { S.centre = b.getAttribute('data-centre') === 'rx' ? 'rx' : 'airport'; dirty = true; resetShown(); }
+    else if (b.id === 'rdCrt') S.crt = !S.crt;
+    else if (b.id === 'rdClose') { tell({ action: 'close' }); return; }
+    savePrefs(); syncButtons();
+  });
+  function resetShown() { for (var h in planes) planes[h].shown = { lat: planes[h].lat, lon: planes[h].lon }; }
+  function tell(m) { try { parent.postMessage(Object.assign({ type: 'pilnk-radar' }, m), location.origin); } catch (e) {} }
+  function nearest(x, y, max) {
+    var best = null, bd = max;
+    for (var h in T.blips) { var b = T.blips[h], d = Math.hypot(b.x - x, b.y - y); if (d < bd) { bd = d; best = h; } }
+    return best;
+  }
+  cv.addEventListener('mousemove', function (e) { hover = nearest(e.clientX, e.clientY, 14); cv.style.cursor = hover ? 'pointer' : 'crosshair'; });
+  cv.addEventListener('mouseleave', function () { hover = null; });
+  cv.addEventListener('click', function (e) {
+    var h = nearest(e.clientX, e.clientY, 18); sel = h;
+    if (h) tell({ action: 'card', hex: h });
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') tell({ action: 'close' }); });
+
+  // ── messages from the dashboard (same origin, our parent only) ────────
+  window.addEventListener('message', function (e) {
+    if (e.origin !== location.origin || e.source !== window.parent) return;
+    var d = e.data; if (!d || d.type !== 'pilnk-radar-in') return;
+    if (d.action === 'centre') {
+      var a = cleanAp(d.ap), r = cleanRx(d.rx);
+      heard = true;
+      if (a) { ap = a; if (!a.runways.length) runwaysFor(a); }
+      if (r) rx = r;
+      dirty = true; resetShown(); syncButtons();
+    } else if (d.action === 'select') { sel = hexOf({ hex: d.hex }); }
+  });
+
+  // The airport's runways, looked up by the airport's own (public) position - never the receiver's.
+  var heard = false;
+  function runwaysFor(a) {
+    var q = 'lat=' + a.lat.toFixed(2) + '&lon=' + a.lon.toFixed(2) + '&limit=3';
+    fetch('https://pilnk.io/api/runways.php?' + q, { referrerPolicy: 'no-referrer' }).then(function (r) { return r.json(); }).then(function (j) {
+      var m = (j && Array.isArray(j.airports) ? j.airports : []).filter(function (x) { return x && String(x.icao) === a.icao; })[0];
+      var c = cleanAp(m); if (c && ap === a) { ap.runways = c.runways; dirty = true; }
+    }).catch(function () {});
+  }
+  // ── stand-alone: find this receiver and its nearest airport ───────────
+  function standalone() {
+    fetch('/api/location', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (l) {
+      rx = cleanRx(l); syncButtons(); dirty = true;
+      if (!rx) return;
+      var q = 'lat=' + rx.lat.toFixed(2) + '&lon=' + rx.lon.toFixed(2) + '&limit=1';   // two decimals is plenty to find an airport
+      return fetch('https://pilnk.io/api/runways.php?' + q, { referrerPolicy: 'no-referrer' }).then(function (r) { return r.json(); }).then(function (j) {
+        var a = j && Array.isArray(j.airports) ? cleanAp(j.airports[0]) : null;
+        if (a && !ap) { ap = a; dirty = true; resetShown(); syncButtons(); }
+      });
+    }).catch(function () {});
+  }
+
+  // ── go ─────────────────────────────────────────────────────────────────
+  window.addEventListener('resize', layout);
+  layout(); syncButtons();
+  fetch('/api/trails?hours=0.1', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(seed).catch(function () {});
+  if (EMBED) { tell({ action: 'ready' }); setTimeout(function () { if (!heard) standalone(); }, 4000); }   // no word from the dashboard: find our own way
+  else standalone();
+  start();
+
+  window.__radar = {
+    get frames() { return T.frames; }, get sweep() { return T.sweep; }, get range() { return S.range; },
+    get rings() { return RS.rings(S.range); }, get blips() { return T.blips; }, get labels() { return T.labels; },
+    get title() { return titleNow(); }, get runways() { return drawnRunways; }, get crt() { return S.crt; }, get stale() { return stale; },
+    get drawMs() { return T.drawMs; }, get timeText() { return timeText(); }, trailLen: function (h) { return trails.get(h).length; }
+  };
+})();
+</script>
+</body>
+</html>

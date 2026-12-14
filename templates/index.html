@@ -16,10 +16,11 @@
 <script src="/static/traffic-filter.js?v=tf1"></script>
 <script src="/static/datalink-card.js?v=dl5"></script>
 <script src="/static/arrival-paths.js?v=ap8"></script>
-<script defer src="/static/datalink-board.js?v=b4"></script>
+<script defer src="/static/datalink-board.js?v=b6"></script>
 <script src="/static/datalink-map.js?v=m2"></script>
 <script src="/static/fixes-nz.js?v=f1"></script>
 <script src="/static/datalink-fixes.js?v=fx2"></script>
+<script src="/static/fix-finder.js?v=ff1"></script>
 <!-- Airport live streams in the navbar: a red LIVE pill while a stream near this node is live (static/live-pill.js). -->
 <script src="/static/live-pill.js?v=lp1"></script>
 <!-- Signal Border: range bins to map points and words (static/signal-border.js); the same file runs on pilnk.io. -->
@@ -388,6 +389,11 @@
   #body.sky3d-open #sky3d{display:flex;}
   #body.sky3d-open.view3d-open #sky3d{display:none;}
   #sky3dFrame{flex:1;min-height:0;width:100%;border:0;background:#0b0f1a;}
+  /* Radar scope (13 Dec 2026): the 4th map layer. An iframe in the map's place; unloaded when a map layer is chosen. */
+  #radarView{display:none;flex:1;min-width:0;min-height:0;flex-direction:column;background:rgb(2,8,5);}
+  #body.radar-open #map{display:none;}
+  #body.radar-open #radarView{display:flex;}
+  #radarFrame{flex:1;min-height:0;width:100%;border:0;background:rgb(2,8,5);}
   .map-legend{background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-family:'Share Tech Mono',monospace;font-size:0.6rem;color:var(--text-dim);box-shadow:var(--shadow);}
   .map-legend-row{display:flex;align-items:center;gap:6px;margin-bottom:3px;}
   .map-legend-row:last-child{margin-bottom:0;}
@@ -1315,6 +1321,15 @@
   window.pfDismiss = function(){ dismissed = true; show(false); };
   // Called by probeEngine() when the radio engine does not answer. On an
   // aircraft-only board the SDR Audio tab says why instead of staying hidden.
+  // What the SDR Audio tab says when the radio engine does not answer.
+  // '' = say nothing (keep the tab as it is). d.radio comes from /api/power;
+  // an older app.py sends none, which also means say nothing.
+  function pfHwText(d){
+    if (d.hw_tier === 'adsb_only') return 'ATC audio needs a Pi 4 (2 GB+) or Pi 5';
+    if (d.radio === 'no_stick') return 'No radio stick found. ATC audio needs its own RTL-SDR stick as well as the one tracking planes.';
+    if (d.radio === 'stick_unmatched') return 'A second stick is plugged in, but the radio is set up for a different stick serial.';
+    return '';
+  }
   window.pfHwNote = function(btn){
     if (hwBusy || hwDone) return;
     hwBusy = true;
@@ -1322,14 +1337,15 @@
       hwBusy = false;
       if (!d) return;                       // try again on the next engine probe
       hwDone = true;
-      if (d.hw_tier !== 'adsb_only') return;
+      var t = pfHwText(d);
+      if (!t) return;
       var tab = document.getElementById('tab-sdr-audio');
       if (!tab || document.getElementById('sdrHwNote')) return;
       for (var i = 0; i < tab.children.length; i++) tab.children[i].style.display = 'none';
       var n = document.createElement('div');
       n.id = 'sdrHwNote';
       n.style.cssText = 'padding:28px 16px;text-align:center;color:var(--text-dim,#94a3b8);font-size:0.8rem;line-height:1.5;';
-      n.textContent = 'ATC audio needs a Pi 4 (2 GB+) or Pi 5';
+      n.textContent = t;
       tab.insertBefore(n, tab.firstChild);
       if (btn) btn.style.display = '';
     });
@@ -1557,8 +1573,8 @@
         </button>
         <div class="nav-menu" id="navMenu" role="menu">
           <button class="nav-item active" data-tab="traffic" role="menuitem" onclick="navPick('traffic','Traffic')">Traffic</button>
-          <!-- datalink board: shown by datalink-board.js only when this node has the datalink decoder installed -->
-          <button class="nav-item" id="navDlBoard" data-tab="dlboard" role="menuitem" onclick="navPick('dlboard','Arrivals / Departures')" style="display:none">Arrivals / Departures</button>
+          <!-- Arrivals / Departures: on every node since 24 Nov 2026 (datalink rows + checked adsb.im scheduled routes) -->
+          <button class="nav-item" id="navDlBoard" data-tab="dlboard" role="menuitem" onclick="navPick('dlboard','Arrivals / Departures')">Arrivals / Departures</button>
           <!-- Opens the 3D view in the map's place (AUTO: watches for arrivals). Not a sidebar pane, so the
                current pane (usually Traffic) stays put and its cards can retarget the view. -->
           <button class="nav-item" data-tab="approach3d" role="menuitem" onclick="open3D(null,'AUTO · watching for arrivals'); closeNavMenu();">3D Approach</button>
@@ -1910,6 +1926,7 @@
               <button class="tile-btn active" id="tileOsm"  onclick="setTileLayer('osm')">Street</button>
               <button class="tile-btn"        id="tileSat"  onclick="setTileLayer('sat')">Satellite</button>
               <button class="tile-btn"        id="tileTopo" onclick="setTileLayer('topo')">Topo</button>
+              <button class="tile-btn"        id="tileRadar" onclick="setTileLayer('radar')" title="A green radar scope of your sky - sweep, trails and tags. Esc goes back to the map.">Radar</button>
             </div>
             <div class="toggle-row" style="margin-top:8px;" title="Live 3D view of your own sky, on whichever map layer is selected above. This browser only."><span>3D view</span><label class="toggle-switch"><input type="checkbox" id="sky3dToggle" autocomplete="off" onchange="setSky3D(this.checked, true)"/><span class="toggle-slider"></span></label></div>
             <div class="toggle-row" style="margin-top:6px;" title="In the 3D view, aircraft within this many miles of your receiver get a full 3D model; those further out are drawn as arrows. Further looks better but needs a faster computer. This browser only."><span>3D models within</span><select id="sky3dModels" autocomplete="off" onchange="setSkyModels(this.value)" style="font-size:0.7rem;"><option value="25">25 mi</option><option value="50">50 mi</option><option value="100">100 mi</option></select></div>
@@ -2222,6 +2239,8 @@
     <!-- 3D Sky (the 4th map layer). An iframe that takes the map's place, exactly like the 3D Approach
          panel below; unloaded when a 2D layer is chosen, so it costs nothing while you are on 2D. -->
     <div id="sky3d"><iframe id="sky3dFrame" src="about:blank" title="PiLNK 3D Sky" allow="fullscreen"></iframe></div>
+    <!-- Radar scope (13 Dec 2026): the 4th map layer, in the map's place; about:blank whenever a map layer is chosen. -->
+    <div id="radarView"><iframe id="radarFrame" src="about:blank" title="PiLNK radar scope" allow="fullscreen"></iframe></div>
     <!-- 3D Approach — takes the map's place in the layout (header and sidebar stay; the Traffic
          list keeps working, and 🛬 on any card switches the aircraft being followed). Loaded in an
          iframe (zero CSS/JS coupling), unloaded on close (no idle GPU cost). v1.4.7 opened this as
@@ -2323,25 +2342,61 @@
   .dlfx-lbl{position:absolute;left:30px;top:6px;font-family:'Share Tech Mono',monospace;font-size:0.6rem;white-space:nowrap;text-shadow:0 0 3px #000,0 0 3px #000;}
   .dlfx-lbl-next{color:#f59e0b;} .dlfx-lbl-then{color:#a78bfa;} .dlfx-lbl-passed{left:13px;top:-2px;color:#94a3b8;}
   @media (prefers-reduced-motion:reduce){.dlfx-next::after{animation:none;}}
+  /* Fix Finder (static/fix-finder.js, 24 Nov 2026, AJ: learn where the fixes in the ATC lines are): a box at the
+     map's top-left finds an IFR fix by name and rings it in pink (the IFR Fixes colour); fix names in the ATC
+     "all calls" lines are underlined and tappable. On a phone the box folds into a magnifier button. */
+  .ff-ctl{font-family:'Share Tech Mono',monospace;}
+  .ff-box{width:170px;background:rgba(13,21,38,0.92);border:1px solid #f472b6;border-radius:4px;box-shadow:0 1px 5px rgba(0,0,0,0.4);overflow:hidden;}
+  .ff-row{display:flex;align-items:center;}
+  .ff-input{flex:1 1 auto;min-width:0;box-sizing:border-box;background:transparent;border:0;outline:0;color:#e2e8f0;font:inherit;font-size:0.72rem;padding:7px 8px;text-transform:uppercase;letter-spacing:0.05em;}
+  .ff-input::placeholder{color:#94a3b8;text-transform:none;letter-spacing:0;}
+  .ff-x{flex:0 0 auto;background:transparent;border:0;color:#f472b6;cursor:pointer;font-size:1rem;line-height:1;padding:0 9px;}
+  .ff-sugg{list-style:none;margin:0;padding:0;border-top:1px solid rgba(244,114,182,0.4);max-height:220px;overflow-y:auto;}
+  .ff-sugg li{padding:4px 8px;font-size:0.68rem;color:#e2e8f0;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .ff-sugg li.ff-on,.ff-sugg li:hover{background:rgba(244,114,182,0.22);}
+  .ff-card{border-top:1px solid rgba(244,114,182,0.4);padding:5px 8px;font-size:0.64rem;line-height:1.4;color:#f9a8d4;}
+  .ff-btn{display:none;width:34px;height:34px;box-sizing:border-box;align-items:center;justify-content:center;border:1px solid #f472b6;border-radius:4px;background:rgba(13,21,38,0.92);color:#f472b6;cursor:pointer;padding:0;box-shadow:0 1px 5px rgba(0,0,0,0.4);}
+  .ff-mark{pointer-events:none;}
+  .ff-ring{position:absolute;left:0;top:0;width:26px;height:26px;box-sizing:border-box;border-radius:50%;border:2px solid #f472b6;box-shadow:0 0 8px rgba(244,114,182,0.7);}
+  .ff-pulse::after{content:'';position:absolute;left:-2px;top:-2px;right:-2px;bottom:-2px;border-radius:50%;border:2px solid #f472b6;animation:ffPulse 1.6s ease-out infinite;}
+  @keyframes ffPulse{0%{transform:scale(1);opacity:0.9;}100%{transform:scale(2.6);opacity:0;}}
+  .ff-lbl{position:absolute;left:30px;top:5px;font-family:'Share Tech Mono',monospace;font-size:0.66rem;font-weight:bold;color:#f472b6;white-space:nowrap;text-shadow:0 0 3px #000,0 0 3px #000;}
+  .atc-fix{color:#be185d;text-decoration:underline dotted;text-underline-offset:2px;cursor:pointer;}
+  [data-theme="dark"] .atc-fix{color:#f472b6;}
+  .atc-fix:focus{outline:1px solid #f472b6;outline-offset:1px;}
+  @media (prefers-reduced-motion:reduce){.ff-pulse::after{animation:none;}}
+  @media (max-width:768px){
+    .ff-btn{display:flex;}
+    .ff-ctl:not(.ff-open) .ff-box{display:none;}
+    .ff-ctl.ff-open .ff-btn{display:none;}
+    .ff-box{width:150px;}
+  }
   .dl-dest-dot{position:absolute;left:-4px;top:-4px;width:8px;height:8px;border-radius:50%;background:#38bdf8;}
   .dl-dest-txt{position:absolute;left:7px;top:-7px;font-family:'Share Tech Mono',monospace;font-size:0.6rem;color:#38bdf8;white-space:nowrap;text-shadow:0 0 3px #000,0 0 3px #000;}
   #tab-dlboard{overflow-y:auto;padding:8px 10px;flex-direction:column;}
   .dlb-sec{margin-bottom:14px;}
   .dlb-head{font-family:'Orbitron',sans-serif;font-size:0.6rem;letter-spacing:0.12em;color:var(--text-dim);border-bottom:1px solid var(--border);padding-bottom:4px;margin-bottom:4px;}
-  .dlb-row{display:flex;align-items:center;gap:6px;font-family:'Share Tech Mono',monospace;font-size:0.68rem;color:var(--text);padding:4px 2px;border-bottom:1px solid var(--border);}
+  /* Two lines per flight so a row fits the 240 px side panel (24 Nov 2026): flight, from/to, time and status
+     on the first; runway, gate/SID, the adsb.im tag and "not in view" small underneath. Widths in ch follow
+     the font, so they hold for Share Tech Mono and for any wider fallback. */
+  .dlb-row{display:flex;flex-wrap:wrap;align-items:center;column-gap:4px;row-gap:1px;font-family:'Share Tech Mono',monospace;font-size:0.68rem;color:var(--text);padding:4px 2px;border-bottom:1px solid var(--border);}
   .dlb-row:not(.live)::before{content:'';flex:0 0 6px;}
   .dlb-row.live{cursor:pointer;}
   .dlb-row.live:hover{background:var(--bg-card);}
   .dlb-dot{flex:0 0 6px;width:6px;height:6px;border-radius:50%;background:var(--green);}
-  .dlb-flight{flex:0 0 58px;font-weight:bold;}
-  .dlb-place{flex:0 0 40px;}
-  .dlb-time{flex:0 0 40px;}
-  .dlb-rwy{flex:0 0 32px;}
-  .dlb-extra{flex:0 0 58px;overflow:hidden;text-overflow:ellipsis;}
-  .dlb-status{flex:1 1 auto;color:var(--blue-mid);}
-  .dlb-notinview{flex:0 0 auto;font-size:0.55rem;color:var(--text-dim);opacity:0.7;}
+  .dlb-flight{flex:0 0 7ch;font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .dlb-place{flex:0 0 4ch;}
+  .dlb-time{flex:0 0 6ch;white-space:nowrap;}
+  .dlb-status{flex:1 1 0;min-width:0;color:var(--blue-mid);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .dlb-sub{flex:0 0 100%;display:flex;flex-wrap:wrap;align-items:center;gap:1px 6px;padding-left:10px;font-size:0.58rem;color:var(--text-dim);}
+  .dlb-rwy,.dlb-extra{flex:0 0 auto;}
+  .dlb-none{display:none !important;}
+  .dlb-notinview{flex:0 0 auto;opacity:0.7;}
   .dlb-empty{font-size:0.65rem;color:var(--text-dim);padding:6px 2px;}
   .dlb-note{font-size:0.6rem;color:var(--text-dim);padding:8px 2px 0;border-top:1px solid var(--border);}
+  .dlb-sched{flex:0 0 auto;font-size:0.55rem;color:var(--text-dim);border:1px solid var(--border);border-radius:3px;padding:0 3px;white-space:nowrap;cursor:help;}
+  .dlb-credit{font-size:0.6rem;color:var(--text-dim);padding:8px 2px 0;}
+  .dlb-unavail{font-size:0.6rem;color:var(--text-dim);padding:6px 2px 0;font-style:italic;}
   .wx-atis-age{font-size:0.6rem;color:var(--text-dim);margin-bottom:6px;}
   .wx-atis-also{font-size:0.62rem;color:var(--text-dim);margin-bottom:8px;}
   .cc-dl-head{ padding:2px 12px 0; font-family:'Share Tech Mono',monospace; font-size:0.62rem;
@@ -2480,6 +2535,7 @@ function loadRxLocation(attempt) {
       if(typeof drawRings === 'function' && typeof ringsOn !== 'undefined' && ringsOn) drawRings();
       if(typeof updateWxSource === 'function') updateWxSource();
       if(typeof window.saFreqNamesLocated === 'function') window.saFreqNamesLocated();
+      if (typeof ffLocated === 'function') ffLocated();   // Fix Finder: NZ is known now, show the box
       return;
     }
     // Endpoint answered but the node genuinely has no location on file.
@@ -3781,6 +3837,67 @@ function skyAirspaces(list) {
     });
 }
 function isSkyOpen() { return document.getElementById('body').classList.contains('sky3d-open'); }
+// ── Radar scope: the 4th map layer (AJ + Brain Trust, 13 Dec 2026) ─────────
+// static/radar.html in an iframe, exactly like the 3D Sky: loaded when chosen, about:blank otherwise. It polls /flights
+// itself; the dashboard tells it the airport and this receiver (the owner's own dashboard - the only place the scope
+// may centre on the receiver), opens a card when a blip is clicked, and takes it away on Esc / the scope's Map button.
+function isRadarOpen() { return document.getElementById('body').classList.contains('radar-open'); }
+function radarPost(msg) {
+  var f = document.getElementById('radarFrame');
+  try { if (f && f.contentWindow) f.contentWindow.postMessage(Object.assign({ type: 'pilnk-radar-in' }, msg), location.origin); } catch (e) {}
+}
+function radarSendCentre() {
+  if (!isRadarOpen()) return;
+  var ap = (typeof nearestAirport !== 'undefined' && nearestAirport) ? nearestAirport : null;
+  var rw = [];
+  if (ap && typeof runwayAirports !== 'undefined' && Array.isArray(runwayAirports)) {
+    var m = runwayAirports.filter(function (a) { return a && a.icao === ap.icao; })[0]; if (m && Array.isArray(m.runways)) rw = m.runways;
+  }
+  radarPost({ action: 'centre',
+    ap: ap ? { icao: ap.icao, name: ap.name, lat: ap.lat, lon: ap.lon, runways: rw } : null,
+    rx: (typeof RX_LAT === 'number' && typeof RX_LON === 'number') ? { lat: RX_LAT, lon: RX_LON } : null });
+}
+function openRadar() {
+  if (isSkyOpen()) setSky3D(false);
+  hideTooltip();
+  if (!isRadarOpen()) {
+    document.getElementById('radarFrame').src = '/static/radar.html?embed=1';
+    document.getElementById('body').classList.add('radar-open');
+  }
+  document.querySelectorAll('.tile-btn').forEach(function (b) { b.classList.remove('active'); });
+  document.getElementById('tileRadar').classList.add('active');
+}
+function closeRadar() {
+  if (!isRadarOpen()) return;
+  document.getElementById('body').classList.remove('radar-open');
+  document.getElementById('radarFrame').src = 'about:blank';   // stop its drawing and polling
+  document.querySelectorAll('.tile-btn').forEach(function (b) { b.classList.remove('active'); });
+  var base = document.getElementById('tile' + currentTileLayerName.charAt(0).toUpperCase() + currentTileLayerName.slice(1));
+  if (base) base.classList.add('active');
+  if (typeof map !== 'undefined' && map && map.invalidateSize) setTimeout(function () { map.invalidateSize(); }, 0);
+}
+window.addEventListener('message', function (e) {
+  var f = document.getElementById('radarFrame');
+  if (e.origin !== location.origin || !f || e.source !== f.contentWindow) return;
+  var d = e.data; if (!d || d.type !== 'pilnk-radar' || !isRadarOpen()) return;
+  if (d.action === 'ready') radarSendCentre();
+  else if (d.action === 'close') setTileLayer(currentTileLayerName);
+  else if (d.action === 'card') {
+    var h = typeof d.hex === 'string' ? d.hex.toLowerCase() : '';
+    if (!/^[0-9a-f~]{6,7}$/.test(h)) return;
+    var cs = skyCsForHex(h); if (!cs) return;
+    selectedFlight = cs; hideTooltip(); updateFlights(); openCinematicCard(cs, false);
+  }
+});
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && isRadarOpen() && !is3DOpen()) setTileLayer(currentTileLayerName);
+});
+// The airport or receiver can arrive after the scope opened (first location fetch): tell it again.
+window.addEventListener('DOMContentLoaded', function () {
+  var f = window.updateNearestAirport; if (typeof f !== 'function' || f.__radar) return;
+  var w = function () { var r = f.apply(this, arguments); try { radarSendCentre(); } catch (e) {} return r; };
+  w.__radar = true; window.updateNearestAirport = w;
+});
 function skyTheme() { return document.documentElement.getAttribute('data-theme') === 'light' ? 'day' : 'night'; }
 function skyPost(msg) {
   var f = document.getElementById('sky3dFrame');
@@ -3788,6 +3905,7 @@ function skyPost(msg) {
 }
 function openSky() {
   if (isSkyOpen()) return;   // already showing: never rebuild the scene
+  if (isRadarOpen()) closeRadar();   // one view in the map's place at a time
   hideTooltip(); skySetSel(null);   // the 3D view draws its own box, and starts with nothing selected
   skyMoveControls(true);
   document.getElementById('sky3dFrame').src = '/static/sky3d.html?embed=1&theme=' + skyTheme();
@@ -3861,6 +3979,8 @@ function skyRefreshBox() {     // every 2 s update: fresh numbers, or the select
 
 function setTileLayer(name) {
   if (name === '3d') { setSky3D(true); return; }   // v1.5.40 saves / old callers: keep the base, switch 3D on
+  if (name === 'radar') { openRadar(); return; }   // the scope: the map layer underneath stays as it was
+  if (isRadarOpen()) closeRadar();
   if (extraLayer) { map.removeLayer(extraLayer); extraLayer=null; }
   if (name==='osm') { if (!map.hasLayer(osmLayer)) osmLayer.addTo(map); }
   else if (name==='wx') {
@@ -4306,7 +4426,7 @@ function routeHtmlFor(c, a, prefix) {
 }
 // The provenance line's words — the 2D HTML above and the 3D box's plain-text copy (ttFields) say the same thing.
 function routeSrcText(c) {
-  return 'scheduled route · ' + (c && c.src === 'adsb.lol' ? 'adsb.lol' : 'adsbdb') + ', not from this aircraft';
+  return 'scheduled route · ' + (c && c.src === 'adsb.im' ? 'adsb.im' : 'adsbdb') + ', not from this aircraft';
 }
 // To/from for the map tag and the card (AJ, 12 Nov 2026). dlText: the route the aircraft itself sent (datalink),
 // '' when none. info: a route cache entry or null. kind: 'dl' | 'sched' | null (nothing to show).
@@ -4341,28 +4461,63 @@ function lookupRoute(callsign, callback) {
   }
   var hit = routeCache[cs];
   if (hit !== undefined && (Date.now() - hit.ts) < ROUTE_TTL_MS) { callback(hit); return; }
-  // adsb.lol first (AJ, 23 Nov 2026): given the aircraft's position (rounded to 0.1 degree by the node), it says
-  // whether the route fits. It is taken only if it says so AND it passes our own check; otherwise adsbdb.
+  // adsb.im first (24 Nov 2026; Dirk Hohndel said yes): given the aircraft's position (rounded to 0.1 degree by
+  // the node), it says whether the route fits. It is taken only if it says so AND it passes our own check;
+  // otherwise adsbdb. The node batches its asks every 30 s, so it may answer "pending": then adsbdb's route
+  // (if it fits) shows at once and the node is asked ONE more time a little later (routeRetryLater).
   var hasPos = la && la.lat != null && la.lon != null;
-  var fromLol = !hasPos ? Promise.resolve(null) :
-    fetch('/api/route/' + encodeURIComponent(cs) + '?lat=' + (Math.round(la.lat * 10) / 10) + '&lon=' + (Math.round(la.lon * 10) / 10))
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (j) {
-        if (!j || j.plausible !== true || !Array.isArray(j.airports) || j.airports.length < 2) return null;
-        var aps = j.airports, o = aps[0], d = aps[aps.length - 1];
-        var code = function (p) { return (p && (p.iata || p.icao)) || null; };
-        if (aps.some(function (p) { return !code(p) || p.lat == null || p.lon == null; })) return null;
-        var e = { route: aps.map(code).join(' → '), reg: null, airline: null, ts: Date.now(), src: 'adsb.lol',
-                  oLat: o.lat, oLon: o.lon, dLat: d.lat, dLon: d.lon,
-                  oCC: o.cc || (window.TrafficFilter ? TrafficFilter.icaoCountry(o.icao) : null),
-                  dCC: d.cc || (window.TrafficFilter ? TrafficFilter.icaoCountry(d.icao) : null) };
-        return routeFits(e, lastAircraft[cs] || la) ? e : null;
-      })
-      .catch(function () { return null; });
-  fromLol.then(function (e) {
+  var fromIm = !hasPos ? Promise.resolve(null) : routeAskNode(cs, la).then(function (j) {
+    if (j && j.pending === true) { routeRetryLater(cs, j.retry_after); return null; }
+    return routeFromIm(j, cs, la);
+  });
+  fromIm.then(function (e) {
     if (e) { routeCache[cs] = e; callback(e); return; }
     lookupRouteAdsbdb(cs, callback);
   });
+}
+
+// The node's /api/route answer (adsb.im routeset), or null when it can't be had.
+function routeAskNode(cs, la) {
+  return fetch('/api/route/' + encodeURIComponent(cs) + '?lat=' + (Math.round(la.lat * 10) / 10) + '&lon=' + (Math.round(la.lon * 10) / 10))
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .catch(function () { return null; });
+}
+
+// A route cache entry from adsb.im's answer, or null unless adsb.im calls it plausible AND it fits here.
+function routeFromIm(j, cs, la) {
+  if (!j || j.plausible !== true || !Array.isArray(j.airports) || j.airports.length < 2) return null;
+  var aps = j.airports, o = aps[0], d = aps[aps.length - 1];
+  var code = function (p) { return (p && (p.iata || p.icao)) || null; };
+  if (aps.some(function (p) { return !code(p) || p.lat == null || p.lon == null; })) return null;
+  var e = { route: aps.map(code).join(' → '), reg: null, airline: null, ts: Date.now(), src: 'adsb.im',
+            oLat: o.lat, oLon: o.lon, dLat: d.lat, dLon: d.lon,
+            oCC: o.cc || (window.TrafficFilter ? TrafficFilter.icaoCountry(o.icao) : null),
+            dCC: d.cc || (window.TrafficFilter ? TrafficFilter.icaoCountry(d.icao) : null) };
+  return routeFits(e, lastAircraft[cs] || la) ? e : null;
+}
+
+// How long to wait before the one re-ask: what the node said, kept between 1 and 35 s.
+function routeRetryMs(s) {
+  var n = Number(s);
+  if (!isFinite(n) || n < 1) n = 1;
+  return Math.min(n, 35) * 1000;
+}
+
+// Ask the node once more for a callsign it said was pending. One re-ask per callsign at a time; a fitting
+// adsb.im route then replaces whatever is cached (adsbdb's, or nothing). A second "pending" is left alone.
+var routeRetrying = {};
+function routeRetryLater(cs, s) {
+  if (routeRetrying[cs]) return;
+  routeRetrying[cs] = true;
+  setTimeout(function () {
+    var la = lastAircraft[cs];
+    var ask = (la && la.lat != null && la.lon != null) ? routeAskNode(cs, la) : Promise.resolve(null);
+    ask.then(function (j) {
+      delete routeRetrying[cs];
+      var e = (j && j.pending !== true) ? routeFromIm(j, cs, la) : null;
+      if (e) routeCache[cs] = e;
+    });
+  }, routeRetryMs(s));
 }
 
 function lookupRouteAdsbdb(cs, callback) {
@@ -6002,12 +6157,13 @@ setHunter(hunterMode);              // apply persisted state + style the button
 // top-right button column. The button only appears on a node that has STT (the
 // transcript feed has written at least once), so fleet nodes without it see nothing.
 // Node-local like the rest of /atc/: the browser reads it from this node only.
-var ATC_ALL_MAX = 50, atcAllOpen = false, atcAllTimer = null, atcAllProbeTimer = null;
+var ATC_ALL_MAX = 50, atcAllOpen = false, atcAllTimer = null, atcAllProbeTimer = null, atcAllSig = '';
 function atcAllRender(d){
   var body = document.getElementById('atcAllBody'), freqEl = document.getElementById('atcAllFreq');
   var dot = document.getElementById('atcAllDot');
   if(!body) return;
   function status(msg, freq){
+    atcAllSig = '';
     body.textContent = '';
     var e = document.createElement('div'); e.className = 'atc-all-empty'; e.textContent = msg;
     body.appendChild(e); freqEl.textContent = freq || ''; dot.style.display = 'none';
@@ -6016,6 +6172,11 @@ function atcAllRender(d){
   if(atcFeedDown(d)){ status('📡 ATC transcriber offline', ''); return; }
   var lines = atcFeedLines(d, ATC_ALL_MAX, (typeof ccVisible !== 'undefined' && ccVisible) ? ccCurrentCS : '');
   if(!lines.length){ status('📡 Listening' + (freq ? ' on ' + freq : '') + ' — no calls yet', freq); return; }
+  // Same calls as last poll: leave the lines alone, so a focused or half-tapped fix name survives (Fix Finder).
+  var sig = freq + '|' + (window.fixFinder ? ffIndex().length : -1) + '|' + lines.map(function(l){
+    return l.time + '~' + l.cs + '~' + (l.mine ? 1 : 0) + '~' + l.text; }).join('|');
+  if(sig === atcAllSig) return;
+  atcAllSig = sig;
   // Stay pinned to the newest line unless the reader has scrolled up to read back.
   var pinned = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
   body.textContent = '';
@@ -6023,7 +6184,9 @@ function atcAllRender(d){
     var row = document.createElement('div'); row.className = 'atc-all-line' + (l.mine ? ' atc-all-mine' : '');
     var t = document.createElement('span'); t.className = 'atc-all-time'; t.textContent = l.time; row.appendChild(t);
     if(l.cs){ var c = document.createElement('span'); c.className = 'atc-all-cs'; c.textContent = l.cs; row.appendChild(c); }
-    var x = document.createElement('span'); x.className = 'atc-all-text'; x.textContent = l.text; row.appendChild(x);
+    var x = document.createElement('span'); x.className = 'atc-all-text';
+    if (window.fixFinder) window.fixFinder.renderText(x, l.text, ffIndex(), ffPick); else x.textContent = l.text;   // fix names tappable (Fix Finder)
+    row.appendChild(x);
     body.appendChild(row);
   });
   freqEl.textContent = freq; dot.style.display = 'inline-block';
@@ -9160,12 +9323,33 @@ function loadLearnedFixes() {
   fetch('/api/datalink/fixes', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
     if (!j || !Array.isArray(j.fixes)) return;
     LEARNED_FIXES = j.fixes;
+    FF_INDEX = null; if (typeof ffCtl !== 'undefined' && ffCtl) ffCtl.refresh();   // Fix Finder: learned spots win
     IFR_WAYPOINTS = withLearnedFixes(isInNZ() ? nzIfrList() : []);
     if (typeof drawWaypoints === 'function' && typeof map !== 'undefined' && map) drawWaypoints();
   }).catch(function () { /* no datalink on this node: nothing learned */ });
 }
 setTimeout(loadLearnedFixes, 1500);
 setInterval(loadLearnedFixes, 10 * 60 * 1000);
+
+// ---- Fix Finder (24 Nov 2026, AJ: "so i can start learning where the fixes that show up in transcriptions are
+// located"). static/fix-finder.js: a box at the map's top-left finds a fix by name and rings it in pink; fix names in
+// the ATC "all calls" lines are underlined and tappable. NZ receivers only: the NZ list is the only fix list a node
+// has. The whole list is searched (no 400 km limit), learned spots win, nothing is fetched.
+var FF_INDEX = null, ffCtl = null;
+function ffIndex() {
+  if (!window.fixFinder || !isInNZ()) return [];
+  if (!FF_INDEX) FF_INDEX = window.fixFinder.buildIndex({ nz: window.IFR_FIXES_NZ, renames: IFR_FIX_RENAMES,
+    manual: IFR_FIXES_MANUAL, navaids: IFR_NAVAIDS_NZ, learned: LEARNED_FIXES });
+  return FF_INDEX;
+}
+function ffPick(e) { if (ffCtl) ffCtl.show(e); }
+function ffLocated() { FF_INDEX = null; if (ffCtl) ffCtl.refresh(); }
+if (window.fixFinder && typeof map !== 'undefined' && map) {
+  try { ffCtl = window.fixFinder.mount({ map: map, L: L, getIndex: ffIndex, rx: function () {
+    return (typeof RX_LAT === 'number' && typeof RX_LON === 'number') ? { lat: RX_LAT, lon: RX_LON } : null; } }); }
+  catch (e) { ffCtl = null; console.warn('[PiLNK] Fix Finder off: ' + e); }
+}
+// ---- end Fix Finder
 
 var waypointMarkers = [];
 var waypointsVisible = false;
@@ -11343,7 +11527,7 @@ window.PilnkOptions = (function () {
     ['terminatorToggle', 'toggleTerminator']
   ];
 
-  var TILE = { tileOsm: 'osm', tileSat: 'sat', tileTopo: 'topo' };
+  var TILE = { tileOsm: 'osm', tileSat: 'sat', tileTopo: 'topo', tileRadar: 'radar' };
   var FPM  = { fpBtn24h: '24h', fpBtnAll: 'all', fpBtnHorizon: 'horizon', fpBtnRays: 'rays' };   // Signal Border views ('range' in older saves = 24h)
 
   function $(id) { return document.getElementById(id); }
@@ -11366,7 +11550,7 @@ window.PilnkOptions = (function () {
     var s = { v: 1, saved_at: new Date().toISOString(), checks: {} };
     CHECKS.forEach(function (c) { var e = $(c[0]); if (e) s.checks[c[0]] = !!e.checked; });
 
-    var t = activeOf(['tileOsm', 'tileSat', 'tileTopo']);   if (t) s.tile = TILE[t];
+    var t = activeOf(['tileOsm', 'tileSat', 'tileTopo', 'tileRadar']);   if (t) s.tile = TILE[t];
     s.view3d = isSkyOpen();
     var f = activeOf(['fpBtn24h', 'fpBtnAll', 'fpBtnHorizon', 'fpBtnRays']); if (f) s.footprintMode = FPM[f];
     var u = activeOf(['unitNm', 'unitKm']);                 if (u) s.ringUnit = (u === 'unitKm') ? 'km' : 'nm';
