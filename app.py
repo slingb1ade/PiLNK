@@ -1609,6 +1609,18 @@ if BORDER is not None:
     threading.Thread(target=_border_loop, name='border-sampler', daemon=True).start()
 
 
+def _stats_type(ac):
+    """Type for the stats loop (#579): the decoder's own field first, then
+    AIRCRAFT_DB (dump1090-fa sends no 't', so most nodes read UNKNOWN)."""
+    t = (ac.get('t', '') or ac.get('type', '') or '').upper().strip()
+    if t:
+        return t
+    hx = (ac.get('hex') or '').upper().strip()
+    if hx and isinstance(AIRCRAFT_DB, dict):
+        t = ((AIRCRAFT_DB.get(hx) or {}).get('t') or '').upper().strip()
+    return t or 'UNKNOWN'
+
+
 def compute_node_stats(aircraft):
     """Update running stats from current aircraft snapshot."""
     import math
@@ -1640,7 +1652,7 @@ def compute_node_stats(aircraft):
             speed = int(ac.get('gs', 0) or 0)
             cs = (ac.get('flight', '') or ac.get('hex', '')).strip()
             hex_code = ac.get('hex', '')
-            ac_type = (ac.get('t', '') or ac.get('type', '') or '').upper().strip() or 'UNKNOWN'
+            ac_type = _stats_type(ac)
             squawk = ac.get('squawk', '') or ''
             lat = float(ac.get('lat', 0) or 0)
             lon = float(ac.get('lon', 0) or 0)

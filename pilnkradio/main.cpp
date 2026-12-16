@@ -41,6 +41,7 @@
 #include <chrono>
 #include <deque>
 #include <vector>
+#include <set>
 #include <string>
 #include <fstream>
 #include <algorithm>
@@ -61,12 +62,13 @@
 
 using nlohmann::json;
 
-#define PILNKRADIO_VERSION "2.3.2"
+#define PILNKRADIO_VERSION "2.3.3"
 #define PILNK_FFT_SIZE     1024
 #define PILNK_FFT_RATE     25.0
 
 // ======================= logging =======================
 // stdout, one line per event; systemd journal adds persistence.
+__attribute__((format(printf, 2, 3)))   // #530: -Wall checks every log format
 static void logLine(const char* lvl, const char* fmt, ...) {
     char msg[1024];
     va_list ap; va_start(ap, fmt);
@@ -88,7 +90,9 @@ static void logLine(const char* lvl, const char* fmt, ...) {
 namespace pilnk {
     static const char* B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     static std::string base64(const uint8_t* d, size_t n) {
-        std::string o; int v = 0, b = -6;
+        // #530: unsigned accumulator. As an int, v << 8 overflowed (UB) on every
+        // handshake; only the low bits are ever read, so wrapping is exactly right.
+        std::string o; uint32_t v = 0; int b = -6;
         for (size_t i = 0; i < n; i++) {
             v = (v << 8) + d[i]; b += 8;
             while (b >= 0) { o.push_back(B64[(v >> b) & 0x3F]); b -= 6; }
@@ -616,13 +620,19 @@ public:
         // controlThread refreshes /sdr/status (rfGainSteps etc.). It starts ONLY
         // here, after open() has finished populating the gain list, so it can never
         // race open() for gainStepsDb. Guarded so a future reopen can't double-start.
-        if (!controlThread.joinable())
-            controlThread = std::thread(&PilnkRadioDaemon::controlLoop, this);
+        // #530: wireDevice() runs once per process (main thread, or the acquire thread after
+        // the dongle appears). The ordering below relies on that.
+        // #530: resume playback BEFORE the control thread exists. The other way round,
+        // a listen/stop command arriving at startup ran rawStreamStarting() and
+        // start/stopStream() on the control thread while this thread was still doing the
+        // same (TSan, STT 2.1.5 re-check). Starting the thread afterwards orders it all.
         if (cfg.playing) {
             logI("consent was on (persisted) — resuming playback");
             rawStreamStarting();
             rtl.startStream();
         }
+        if (!controlThread.joinable())
+            controlThread = std::thread(&PilnkRadioDaemon::controlLoop, this);
     }
 
     // Background retry: open the configured dongle whenever it appears. This is the
@@ -1774,6 +1784,15 @@ private:
     // exhaust the thread-per-conn model. 64 is generous for a LAN node
     // (dashboard uses 2 WS + short-lived status polls).
     std::atomic<int> activeConns{0};
+    // #530: every open connection socket, so exit can wake a handler blocked in recv().
+    // A handler erases its fd (under connMtx) BEFORE closing it, so any fd in the set is
+    // still open and owned: shutting it down can never hit a reused fd number.
+    std::mutex connMtx;
+    std::set<int> connFds;
+    void closeConn(int fd) {
+        { std::lock_guard<std::mutex> lk(connMtx); connFds.erase(fd); }
+        close(fd);
+    }
     static const int MAX_CONNS = 64;
     int listenFd = -1;
     std::thread acceptThread;
@@ -1887,34 +1906,53 @@ private:
             close(listenFd); listenFd = -1; return false;
         }
         running = true;
-        acceptThread = std::thread(&PilnkRadioDaemon::acceptLoop, this);
+        acceptThread = std::thread(&PilnkRadioDaemon::acceptLoop, this, listenFd);   // #530: its own copy
         logI("HTTP/WS server listening on 0.0.0.0:%d", cfg.port);
         return true;
     }
 
     void stopServer() {
         running = false;
-        if (listenFd >= 0) { shutdown(listenFd, SHUT_RDWR); close(listenFd); listenFd = -1; }
+        // #530: wake accept(), wait for the thread, THEN close. Closing first raced the
+        // accept thread's read of listenFd, and the fd number could be reused under it.
+        const int lfd = listenFd;
+        if (lfd >= 0) shutdown(lfd, SHUT_RDWR);
         if (acceptThread.joinable()) acceptThread.join();
-        std::lock_guard<std::mutex> lk(subsMtx);
-        for (int fd : fftSubs) close(fd);
-        for (int fd : audioSubs) close(fd);
-        fftSubs.clear(); audioSubs.clear();
-        dropRawSubs("engine stopping", false);
-        // denoised listeners close themselves: flag them, wake them, unblock their sockets
-        std::lock_guard<std::mutex> dl(dnMtx);
-        for (auto& c : dnSubs) { c->dead = true; c->qcv.notify_all(); shutdown(c->fd, SHUT_RDWR); }
+        if (lfd >= 0) { close(lfd); listenFd = -1; }
+        {
+            std::lock_guard<std::mutex> lk(subsMtx);
+            // #530: shutdown, not close. close() does not wake a recv() blocked in the owning
+            // connection thread, and that thread closes the fd itself (closing here too was a double close).
+            for (int fd : fftSubs) shutdown(fd, SHUT_RDWR);
+            for (int fd : audioSubs) shutdown(fd, SHUT_RDWR);
+            fftSubs.clear(); audioSubs.clear();
+            dropRawSubs("engine stopping", false);
+            // denoised listeners close themselves: flag them, wake them, unblock their sockets
+            std::lock_guard<std::mutex> dl(dnMtx);
+            for (auto& c : dnSubs) { c->dead = true; c->qcv.notify_all(); shutdown(c->fd, SHUT_RDWR); }
+        }
+        {   // #530: wake handlers still mid-read (idle preconnect, slow POST): their recv() returns 0
+            std::lock_guard<std::mutex> lk(connMtx);
+            for (int fd : connFds) shutdown(fd, SHUT_RDWR);
+        }
+        // #530: connection threads are detached. Wait (bounded) for them to leave before
+        // the daemon is destroyed, or a late status reply reads freed members at exit.
+        for (int i = 0; i < 300 && activeConns.load(std::memory_order_acquire) > 0; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (int left = activeConns.load(std::memory_order_acquire); left > 0)
+            logW("exit: %d connection(s) still open after 3s", left);
     }
 
-    void acceptLoop() {
+    void acceptLoop(int lfd) {
         while (running) {
-            int fd = accept(listenFd, NULL, NULL);
+            int fd = accept(lfd, NULL, NULL);
             if (fd < 0) { if (running) continue; else break; }
             if (activeConns.load(std::memory_order_relaxed) >= MAX_CONNS) {
                 close(fd);   // M1: too many connections — shed load
                 continue;
             }
             activeConns.fetch_add(1, std::memory_order_relaxed);
+            { std::lock_guard<std::mutex> lk(connMtx); connFds.insert(fd); }   // #530
             std::thread(&PilnkRadioDaemon::handleConn, this, fd).detach();
         }
     }
@@ -2036,7 +2074,7 @@ private:
     void handleConn(int fd) {
         // M1: RAII — decrement the active-connection count on EVERY exit path
         // (early returns, WS lifetime, errors). acceptLoop already incremented.
-        struct ConnGuard { std::atomic<int>& c; ~ConnGuard() { c.fetch_sub(1, std::memory_order_relaxed); } } _cg{activeConns};
+        struct ConnGuard { std::atomic<int>& c; ~ConnGuard() { c.fetch_sub(1, std::memory_order_release); } } _cg{activeConns};   // #530: release pairs with stopServer's acquire
         int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
         // M1: recv timeout bounds slowloris (client that connects and dribbles
         // or never completes its request headers). 15s is ample for a real
@@ -2049,21 +2087,21 @@ private:
         char buf[2048];
         while (req.find("\r\n\r\n") == std::string::npos) {
             ssize_t n = recv(fd, buf, sizeof(buf), 0);
-            if (n <= 0) { close(fd); return; }
+            if (n <= 0) { closeConn(fd); return; }
             req.append(buf, n);
-            if (req.size() > 65536) { close(fd); return; }
+            if (req.size() > 65536) { closeConn(fd); return; }
         }
         // parse request line
         size_t sp1 = req.find(' ');
         size_t sp2 = req.find(' ', sp1 + 1);
-        if (sp1 == std::string::npos || sp2 == std::string::npos) { close(fd); return; }
+        if (sp1 == std::string::npos || sp2 == std::string::npos) { closeConn(fd); return; }
         std::string method = req.substr(0, sp1);
         std::string path = req.substr(sp1 + 1, sp2 - sp1 - 1);
 
         // Origin gate (audit M3) — applies to WS upgrades and POSTs alike
         if (!originAllowed(req)) {
             httpResponse(fd, "403 Forbidden", "application/json", "{\"ok\":false,\"error\":\"origin not allowed\"}");
-            close(fd); return;
+            closeConn(fd); return;
         }
 
         // WebSocket upgrade?
@@ -2071,12 +2109,12 @@ private:
         for (auto& ch : upg) ch = tolower(ch);
         if (upg == "websocket") { handleWS(fd, req, path); return; }
 
-        if (method == "OPTIONS") { httpResponse(fd, "204 No Content", "text/plain", ""); close(fd); return; }
+        if (method == "OPTIONS") { httpResponse(fd, "204 No Content", "text/plain", ""); closeConn(fd); return; }
 
         // token gate (audit M3, optional) — control writes only
         if (method == "POST" && !cfg.token.empty() && header(req, "X-PiLNK-Token") != cfg.token) {
             httpResponse(fd, "401 Unauthorized", "application/json", "{\"ok\":false,\"error\":\"bad token\"}");
-            close(fd); return;
+            closeConn(fd); return;
         }
 
         // read body if present
@@ -2091,7 +2129,7 @@ private:
         if (clen < 0) clen = 0;
         if (clen > 65536) {
             httpResponse(fd, "413 Payload Too Large", "application/json", "{\"ok\":false,\"error\":\"body too large\"}");
-            close(fd); return;
+            closeConn(fd); return;
         }
         while ((int)body.size() < clen) {
             ssize_t n = recv(fd, buf, sizeof(buf), 0);
@@ -2106,7 +2144,7 @@ private:
             logW("http: %s %s refused: %s", method.c_str(), path.c_str(), ex.what());
             httpResponse(fd, "400 Bad Request", "application/json", "{\"ok\":false,\"error\":\"bad request\"}");
         }
-        close(fd);
+        closeConn(fd);
     }
 
     // "" = valid, and `out` holds the commands to queue; otherwise the reason, and nothing queued.
@@ -2269,7 +2307,7 @@ private:
 
     void handleWS(int fd, const std::string& req, const std::string& path) {
         std::string key = header(req, "Sec-WebSocket-Key");
-        if (key.empty()) { close(fd); return; }
+        if (key.empty()) { closeConn(fd); return; }
         const bool rawAsked = path.substr(0, path.find('?')) == "/sdr/audio_raw";
         const bool iqAsked = path.substr(0, path.find('?')) == "/sdr/iq";   // v2.3.0
         if (rawAsked || iqAsked) {
@@ -2277,12 +2315,12 @@ private:
             if (why == "403") {
                 logW("%s tap: refused a reader that is not local", iqAsked ? "iq" : "raw");
                 httpResponse(fd, "403 Forbidden", "application/json", "{\"ok\":false,\"error\":\"local only\"}");
-                close(fd); return;
+                closeConn(fd); return;
             }
             if (!why.empty()) {
                 httpResponse(fd, "503 Service Unavailable", "application/json",
                              "{\"ok\":false,\"error\":\"" + why.substr(4) + "\"}");
-                close(fd); return;
+                closeConn(fd); return;
             }
         }
         std::string accept = pilnk::wsAccept(key);
@@ -2291,7 +2329,7 @@ private:
             "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\n"
             "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
-        if (!sendAll(fd, resp.data(), resp.size())) { close(fd); return; }
+        if (!sendAll(fd, resp.data(), resp.size())) { closeConn(fd); return; }
 
         // v2.1.0: split off a query string, so /sdr/audio?denoise=1 is still /sdr/audio.
         std::string base = path, query;
@@ -2314,7 +2352,7 @@ private:
             }
             if (!dn) subs = &audioSubs;   // not asked, not available, or full: plain audio (fail-soft)
         }
-        else if (base != "/sdr/audio_raw" && base != "/sdr/iq") { close(fd); return; }
+        else if (base != "/sdr/audio_raw" && base != "/sdr/iq") { closeConn(fd); return; }
 
         // 2.1.4: broadcast() and plain-listener pongs no longer wait at all (sendFrameNow);
         // this timeout now bounds the denoise/raw workers' own sends and the handshake.
@@ -2336,7 +2374,7 @@ private:
             raw = std::make_shared<RawClient>();
             raw->fd = fd;
             std::lock_guard<std::mutex> lk(rawMtx);   // re-check: the radio may have stopped meanwhile
-            if (!rawAccepting || (int)rawSubs.size() >= RAW_MAX) { close(fd); return; }
+            if (!rawAccepting || (int)rawSubs.size() >= RAW_MAX) { closeConn(fd); return; }
             raw->worker = std::thread(&PilnkRadioDaemon::rawWorker, this, raw);
             rawSubs.push_back(raw);
             nRawSubs.store((int)rawSubs.size());
@@ -2347,7 +2385,7 @@ private:
             raw = std::make_shared<RawClient>();
             raw->fd = fd;
             std::lock_guard<std::mutex> lk(iqMtx);    // re-check: the radio may have stopped meanwhile
-            if (!iqAccepting || (int)iqSubs.size() >= IQ_MAX) { close(fd); return; }
+            if (!iqAccepting || (int)iqSubs.size() >= IQ_MAX) { closeConn(fd); return; }
             raw->worker = std::thread(&PilnkRadioDaemon::rawWorker, this, raw);
             iqSubs.push_back(raw);
             nIqSubs.store((int)iqSubs.size());
@@ -2444,7 +2482,7 @@ private:
             if (it != subs->end()) subs->erase(it);
             refreshSubCounts();
         }
-        close(fd);
+        closeConn(fd);
         logI("WS client left %s%s", base.c_str(), dn ? " (denoised)" : iqAsked ? " (raw signal)" : raw ? " (unsquelched)" : "");
     }
 

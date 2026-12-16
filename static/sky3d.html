@@ -623,11 +623,13 @@ function aspText(l){ if(l.u===6) return 'FL'+l.v; if(l.d===0&&l.v===0) return 'S
 function aspColor(t){ return [1,2,3,17,18,19,29].includes(t)?'#ef4444':'#06b6d4'; }   // restricted/danger/prohibited red; controlled cyan, as 2D
 function navKind(t){ return t===2?'NDB':(t===0||t===1)?'DME':(t>=3&&t<=8)?'VOR':null; }
 function avClean2(d,o){
+  // Footprint longitudes run to +-360: signal-border.js keeps an outline within 180 degrees of the receiver, so one
+  // that crosses the date line stays one shape (#709). Everything else keeps -180..180.
   const fp=d.footprint;
   if(fp&&typeof fp==='object'&&['range','horizon','rays'].includes(fp.mode)){
-    if(fp.mode==='rays'){ const rays=(Array.isArray(fp.rays)?fp.rays.slice(0,720):[]).filter(k=>k&&avNum(k.lat,-90,90)!=null&&avNum(k.lon,-180,180)!=null&&avNum(k.t,0,1)!=null).map(k=>({lat:+k.lat,lon:+k.lon,t:+k.t}));
+    if(fp.mode==='rays'){ const rays=(Array.isArray(fp.rays)?fp.rays.slice(0,720):[]).filter(k=>k&&avNum(k.lat,-90,90)!=null&&avNum(k.lon,-360,360)!=null&&avNum(k.t,0,1)!=null).map(k=>({lat:+k.lat,lon:+k.lon,t:+k.t}));
       if(rays.length) o.fp={mode:'rays',rays}; }
-    else { const pts=(Array.isArray(fp.pts)?fp.pts.slice(0,720):[]).filter(p=>Array.isArray(p)&&avNum(p[0],-90,90)!=null&&avNum(p[1],-180,180)!=null).map(p=>[+p[0],+p[1]]);
+    else { const pts=(Array.isArray(fp.pts)?fp.pts.slice(0,720):[]).filter(p=>Array.isArray(p)&&avNum(p[0],-90,90)!=null&&avNum(p[1],-360,360)!=null).map(p=>[+p[0],+p[1]]);
       if(pts.length>=3) o.fp={mode:fp.mode,pts}; } }
   if(Array.isArray(d.notams)) for(const n of d.notams.slice(0,200)){ if(!n||typeof n!=='object') continue;
     const lat=avNum(n.lat,-90,90), lon=avNum(n.lon,-180,180), r=avNum(n.r,0,1e6), c=avNum(n.n,-1e6,1e6);
@@ -849,6 +851,9 @@ const labelsBox=document.getElementById('labels');
 
 /* model templates: loaded once per type, then cloned (clones share geometry and materials) */
 const TPL=new Map();      // key -> Promise<Group>
+/* Built inside-out: most of the A400M's faces point inward, so one-sided it shows see-through (#657).
+   3D Approach fixes this in livery.js; this page does not load livery.js, so it does the same here. */
+const BOTH_SIDES=new Set(['a400.glb']);
 let _gltf=null;
 function template(key){
   if(TPL.has(key)) return TPL.get(key);
@@ -858,7 +863,7 @@ function template(key){
       const mm=g.scene, box=new THREE.Box3().setFromObject(mm), size=new THREE.Vector3(), c=new THREE.Vector3(); box.getSize(size); box.getCenter(c);
       const span=MODEL_SPAN[key]||40, k=span/modelWingWidth(key,size);   // true size: by the wings, not the longest side (1 Oct)
       mm.scale.setScalar(k); mm.position.set(-c.x*k,-c.y*k,-c.z*k);
-      mm.traverse(o=>{ if(o.isMesh&&o.material){ (Array.isArray(o.material)?o.material:[o.material]).forEach(mt=>{ mt.metalness=0.25; mt.roughness=0.6; tintMaterial(mt); }); } });
+      mm.traverse(o=>{ if(o.isMesh&&o.material){ (Array.isArray(o.material)?o.material:[o.material]).forEach(mt=>{ mt.metalness=0.25; mt.roughness=0.6; if(BOTH_SIDES.has(key)) mt.side=THREE.DoubleSide; tintMaterial(mt); }); } });
       const holder=new THREE.Group(), or=MODEL_ORIENT[key]||{};
       holder.rotation.set((or.pitch||0)*D2R,(or.yaw||0)*D2R,(or.roll||0)*D2R); holder.add(mm);
       holder.userData.span=span; res(holder);

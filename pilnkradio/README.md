@@ -133,6 +133,21 @@ On a node that has never chosen Clean nothing changes: both settings mean Classi
   gate to Auto: the release learns the signal as the floor and mutes it after about a
   minute and a half. Keep ATIS frequencies on a fixed level.
 
+## Clean under the sanitizers (engine 2.3.3)
+
+Engine 2.3.3 changes no audio and no API. It fixes four things ThreadSanitizer and UBSan found:
+
+- **Startup:** a saved "playing" state now resumes before the control thread starts, so a listen
+  or stop command arriving at startup can no longer race the resume.
+- **Exit:** the accept thread is woken and joined before the listen socket is closed, so it
+  never reads a closed or reused socket.
+- **Exit:** every open connection (live listeners, and requests still being read, such as an
+  idle browser preconnect) is woken with `shutdown()`. Its own thread still closes the socket,
+  so no socket is closed twice. Shutdown then waits up to 3 s for connection threads to finish
+  before the engine is freed; a connection still open after 3 s is logged.
+- **Handshake:** the WebSocket base64 encoder uses an unsigned accumulator; the old signed one
+  overflowed on every handshake.
+
 ## THE driver lesson (do not skip)
 
 The RTL-SDR **Blog V4 requires the rtl-sdr-blog librtlsdr fork**. With the
