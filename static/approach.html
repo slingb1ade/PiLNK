@@ -1988,16 +1988,6 @@ async function boot(){
     antialias:true, attributionControl:{compact:false},
     maxTileCacheSize:600,   // keep tiles the camera just swept past
     centerClampedToGround:false });   // with terrain on, MapLibre otherwise snaps the look-at point back to ground every frame — the chase camera would sink to 100 m AGL
-  /* Map detail with distance (AJ 13 Dec 2026): MapLibre's default pitch LOD (4 zoom levels, ratio 3) dropped the ground a
-     few km out to z9-z11 tiles with almost no streets - the pale patches. 6 levels / ratio 12 keeps street detail far out.
-     ?lod=a,b overrides for trying values (a 1-10, b 1-50); anything else falls back to 6,12. */
-  const LOD=(()=>{ const m=/^(\d+),(\d+(?:\.\d+)?)$/.exec(_q.get('lod')||''); const a=m?+m[1]:0, b=m?+m[2]:0;
-    return (m&&a>=1&&a<=10&&b>=1&&b<=50)?[a,b]:[6,12]; })();
-  /* MapLibre sets the LOD on sources that already exist, so each tile source gets it as it arrives (map tiles, terrain,
-     satellite). Calling it once here, before the style loaded, did nothing. */
-  const _lodDone=new Set();
-  map.on('sourcedata',e=>{ const id=e.sourceId; if(!id||_lodDone.has(id)||!map.setSourceTileLodParams||!map.getSource(id)) return;
-    _lodDone.add(id); try{ map.setSourceTileLodParams(LOD[0],LOD[1],id); }catch(err){} });
   map.on('load',()=>{
     map.addSource('dem',{type:'raster-dem', tiles:['pilnk://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], encoding:'terrarium', tileSize:256, maxzoom:DEM_MAX, attribution:'Elevation: AWS Terrain Tiles'});
     /* DEM maxzoom is DEM_MAX (15 by default — see its declaration for why lower is not cheaper). */

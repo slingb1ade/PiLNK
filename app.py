@@ -113,6 +113,14 @@ except Exception as _rp_err:
     print('[PILNK] radio_presence module unavailable: %s' % _rp_err)
     _radio_presence = None
 
+# #853: messages and positions per minute from the decoder's stats.json, for
+# pilnk.io Station stats. A missing module only drops those two numbers.
+try:
+    import receiver_rates as _receiver_rates
+except Exception as _rr_err:
+    print('[PILNK] receiver_rates module unavailable: %s' % _rr_err)
+    _receiver_rates = None
+
 # powerfloor v1 — supply power + hardware tier (spec power-and-hwfloor-spec.md).
 # A missing module must never stop the dashboard: power reads 'unknown' and the
 # tier falls back to 'full', which is exactly how a node behaved before this.
@@ -1770,8 +1778,17 @@ def get_stats_payload():
             'top_types': [{'type': t, 'count': c} for t, c in sorted_types],
             'hour_counts': node_stats['hour_counts'],
             'coverage': _border_cov({'max_nm': coverage['max_nm'], 'min_elev': coverage['min_elev']}),
-            'records': records
+            'records': records,
+            **_receiver_rates_now()
         }
+
+
+def _receiver_rates_now():
+    """msgs_min / pos_min for the ping (#853); both None when unknown."""
+    if _receiver_rates is None:
+        return {'msgs_min': None, 'pos_min': None}
+    return _receiver_rates.read_rates(
+        os.path.join(os.path.dirname(DUMP1090_AIRCRAFT_JSON), 'stats.json'))
 
 
 # ── Network liveness ──────────────────────────────────────────────────────
