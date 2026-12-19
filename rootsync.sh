@@ -483,8 +483,17 @@ fi
 if [ "$MODE" = install ]; then
     install_self; exit 0
 fi
-RG remote remove origin >/dev/null 2>&1
+# Rebuild origin's config every run, but keep its refs: they are the "haves"
+# that tell GitHub what root already holds. Removing the remote dropped them,
+# so every release fetched the whole --depth again, one pack each (#891).
+RG config --remove-section remote.origin >/dev/null 2>&1
 RG remote add origin "$GIT_URL" || fail git
+# One pack is the steady state. Fold any extra packs (the old behaviour left
+# one per release) into one; never fails the sync.
+NPACK=$(find "$BASE/repo/objects/pack" -maxdepth 1 -name '*.pack' 2>/dev/null | wc -l)
+if [ "${NPACK:-0}" -gt 1 ]; then
+    RG -c pack.threads=1 repack -a -d -q >/dev/null 2>&1 || true
+fi
 
 # An interrupted swap: current missing or without .complete. Use previous,
 # never anything older.

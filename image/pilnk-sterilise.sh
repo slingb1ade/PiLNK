@@ -399,6 +399,15 @@ if [ "$REAL" = 1 ] && [ "$(id -u)" != 0 ]; then
   exit 2
 fi
 
+# #823: refuse a desktop card before anything is changed (in the login session,
+# so the reason shows). The build script already refuses one it cannot show is
+# Lite; here only positive desktop evidence stops it.
+if base_why="$(pilnk_desktop_base "$R/etc/rpi-issue" "$R/var/lib/dpkg/status")"; then :
+elif [ $? = 1 ]; then
+  echo "pilnk-sterilise: this card was written from Raspberry Pi OS with desktop ($base_why). Only a card written from Raspberry Pi OS Lite can become a PiLNK image: start again from RUNBOOK section 1 with the -lite image. Nothing was changed." >&2
+  exit 1
+fi
+
 if [ "$REAL" = 1 ] && [ "$STAGE2" = 0 ]; then
   relaunch_detached "${ARGS[@]}"
   exit $?

@@ -153,3 +153,44 @@ rm -f "$RSB/$P2/.complete"; URL="file://$ROOT/nope.json" RS
 ok rs_interrupted_swap_uses_previous '[ "$(cur)" = "$P1" ] && st_field version = 1.0.1'
 RS
 ok rs_interrupted_swap_heals_on_next_good_run '[ "$RC" = 0 ] && [ "$(cur)" = "$P2" ] && [ -f "$RSB/$P2/.complete" ]'
+
+# ============ #891: root's repo must not grow by a full copy every release ============
+packs() { find "$RSB/repo/objects/pack" -maxdepth 1 -name '*.pack' 2>/dev/null | wc -l; }
+RGT() { "$REALGIT" -C "$RSB/repo" "$@"; }
+
+# --- origin's refs survive between runs (they are the "haves" GitHub needs)
+setup; rel 1.0.1; RS
+RS
+ok rs_origin_ref_survives_a_run '[ "$RC" = 0 ] && RGT rev-parse -q --verify refs/remotes/origin/main >/dev/null'
+
+# --- the remote's config is still rebuilt every run: a planted key does not survive
+RGT config remote.origin.uploadpack "touch $ROOT/PLANTED"; RGT config remote.origin.pushurl "$ROOT/elsewhere"
+RS
+ok rs_remote_config_rebuilt_each_run '[ "$RC" = 0 ] && [ -z "$(RGT config --get remote.origin.uploadpack)" ] && [ -z "$(RGT config --get remote.origin.pushurl)" ] && [ "$(RGT config --get remote.origin.url)" = "$ROOT/up" ] && RGT rev-parse -q --verify refs/remotes/origin/main >/dev/null'
+
+# --- the next release's fetch tells the server what root already has
+rel 1.0.2; GIT_TRACE_PACKET="$ROOT/pkt" RS
+ok rs_next_release_fetch_sends_haves '[ "$RC" = 0 ] && st_field version = 1.0.2 && grep -Eq "fetch(-pack)?> have [0-9a-f]{40}" "$ROOT/pkt"'
+
+# --- packs left by the old behaviour are folded into one, history intact
+setup; rel 1.0.1; RS
+RGT repack -a -d -q
+rel 1.0.2; ( cd "$ROOT/up" && G fetch -q 2>/dev/null; true )
+RGT -c fetch.unpackLimit=1 fetch -q --no-tags --depth 200 origin '+refs/heads/main:refs/remotes/origin/main'
+( RGT rev-list --objects --all | RGT pack-objects -q "$RSB/repo/objects/pack/pack" >/dev/null )
+BEFORE=$(packs); RS
+ok rs_many_packs_folded_into_one '[ "$BEFORE" -ge 2 ] && [ "$RC" = 0 ] && [ "$(packs)" = 1 ] && [ "$(RGT count-objects | cut -d" " -f1)" = 0 ]'
+ok rs_fold_keeps_history 'RGT fsck --connectivity-only --no-progress >/dev/null 2>&1 && RGT cat-file -e "${C}^{commit}" && st_field version = 1.0.2'
+
+# --- one pack already: no repack (no needless writes to the card)
+: > "$CALLS"; RS
+ok rs_single_pack_not_repacked '[ "$RC" = 0 ] && [ "$(packs)" = 1 ] && ! grep -q " repack" "$CALLS"'
+
+# --- a repack that fails never fails the sync
+setup; rel 1.0.1; RS; RGT repack -a -d -q
+( RGT rev-list --objects --all | RGT pack-objects -q "$RSB/repo/objects/pack/pack" >/dev/null )
+rel 1.0.2; RGT -c fetch.unpackLimit=1 fetch -q --no-tags --depth 200 origin '+refs/heads/main:refs/remotes/origin/main'
+fakebin git 'for a in "$@"; do [ "$a" = repack ] && exit 1; done; exec "$REALGIT" "$@"'
+RS
+fakebin git 'exec "$REALGIT" "$@"'
+ok rs_failed_repack_does_not_fail_sync '[ "$RC" = 0 ] && st_field version = 1.0.2 && grep -q " repack" "$CALLS"'

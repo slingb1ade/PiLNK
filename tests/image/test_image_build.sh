@@ -67,6 +67,10 @@ good_machine() {
   # #832: an Ethernet-only build card: no Wi-Fi connection, NetworkManager never saw an access point
   fakebin nmcli 'printf "802-3-ethernet\nloopback\n"'
   rm -rf "$ROOT/nm"; mkdir -p "$ROOT/nm"; export PILNK_NM_STATE="$ROOT/nm"
+  # #823: written from Raspberry Pi OS Lite (pi-gen stage2, no desktop packages)
+  export PILNK_RPI_ISSUE="$ROOT/rpi-issue" PILNK_DPKG_STATUS="$ROOT/dpkg-status"
+  printf 'Raspberry Pi reference 2025-10-01\nGenerated using pi-gen, https://github.com/RPi-Distro/pi-gen, 0123abc, stage2\n' > "$PILNK_RPI_ISSUE"
+  printf 'Package: bash\nStatus: install ok installed\n\nPackage: dnsmasq-base\nStatus: install ok installed\n\n' > "$PILNK_DPKG_STATUS"
 }
 
 # shellcheck disable=SC2034  # OUT is read by eval in ok()
@@ -95,7 +99,7 @@ good_machine; HOME="$ROOT/home/other" run "$REPO/image/pilnk-image-build.sh"; re
 # growpart missing: a PATH holding only the tools the script needs (no growpart)
 good_machine; rm -f "$BIN/growpart"
 TOOLS="$ROOT/.tools"; mkdir -p "$TOOLS"
-for t in bash dirname grep timeout cat env find true test; do ln -sf "$(PATH="$ORIG_PATH" type -P $t)" "$TOOLS/$t"; done
+for t in bash dirname grep timeout cat env find true test awk tail; do ln -sf "$(PATH="$ORIG_PATH" type -P $t)" "$TOOLS/$t"; done
 SAVED_PATH="$PATH"; PATH="$BIN:$TOOLS"
 run; refused "growpart missing" "growpart is missing — run: sudo apt install cloud-guest-utils"
 PATH="$SAVED_PATH"
@@ -125,6 +129,22 @@ good_machine; rm -f "$BIN/nmcli"; rm -rf "$ROOT/nm"
 SAVED_PATH="$PATH"; PATH="$BIN:$TOOLS"   # no nmcli anywhere on the PATH, no state folder
 run; ok "no nmcli and no state folder: not refused for Wi-Fi" "! grep -q '$WIFI_MSG' <<<\"\$OUT\""
 PATH="$SAVED_PATH"
+
+# #823: a card written from Raspberry Pi OS with desktop is refused before anything is installed
+DESK_MSG="Raspberry Pi OS Lite"
+rm -rf "$PILNK_ROOT"; mkdir -p "$PILNK_ROOT"   # the Wi-Fi test above ran a full build
+good_machine; sed -i 's/stage2/stage4/' "$PILNK_RPI_ISSUE"
+run; refused "desktop base (stage4)" "$DESK_MSG"
+ok "desktop base: says how to fix it (-lite image)" "grep -q -- '-lite' <<<\"\$OUT\""
+good_machine; printf 'Package: lightdm\nStatus: install ok installed\n\n' >> "$PILNK_DPKG_STATUS"
+run; refused "desktop package installed (lightdm)" "$DESK_MSG"
+ok "desktop package: names it" "grep -q lightdm <<<\"\$OUT\""
+good_machine; rm -f "$PILNK_RPI_ISSUE"
+run; refused "no rpi-issue: cannot show it is Lite" "cannot show"
+good_machine; rm -f "$PILNK_DPKG_STATUS"
+run; refused "no package list: cannot show it is Lite" "cannot show"
+good_machine; printf 'Package: lightdm\nStatus: deinstall ok config-files\n\n' >> "$PILNK_DPKG_STATUS"
+run; ok "lightdm removed (config files only): not refused" "[ '$RC' = 0 ]"
 
 # ---- happy path ------------------------------------------------------------
 good_machine

@@ -89,6 +89,41 @@ sterile_clones() { # root
   return 0
 }
 
+# #823: is this card Raspberry Pi OS Lite? 4 Dec run 7 built an image from the
+# desktop release (pi-gen stage4: lightdm, wayvnc with its private keys); only
+# the laptop verifier caught it, after build, sterilise and save.
+#   pilnk_desktop_base RPI_ISSUE DPKG_STATUS
+#   0  Lite: pi-gen stage2 and no desktop package installed (prints nothing)
+#   1  desktop: a later stage, or lightdm / wayvnc / rpd-* installed
+#   2  cannot tell: no rpi-issue, no stage in it, or no readable status file
+# Prints one line saying why for 1 and 2. Package names only, nothing else.
+pilnk_desktop_base() { # rpi-issue dpkg-status
+  local issue="$1" status="$2" stage="" pkgs="" why=""
+  if [ -r "$issue" ]; then
+    stage=$(grep -oE '(^|[^a-z])stage[0-9]+' "$issue" 2>/dev/null | grep -oE 'stage[0-9]+' | tail -n 1)
+  fi
+  if [ -f "$status" ] && [ -r "$status" ]; then
+    pkgs=$(awk 'BEGIN { RS = ""; FS = "\n"; n = 0; out = "" }
+      { p = ""; s = ""
+        for (i = 1; i <= NF; i++) {
+          if ($i ~ /^Package: /) p = substr($i, 10)
+          else if ($i ~ /^Status: /) s = substr($i, 9)
+        }
+        if (s ~ / (installed|half-installed|unpacked|half-configured|triggers-awaited|triggers-pending)$/ &&
+            (p == "lightdm" || p == "wayvnc" || p ~ /^rpd-/) && !(p in seen)) {
+          seen[p] = 1; if (n < 5) out = out (n ? ", " : "") p; n++
+        } }
+      END { if (n) print out }' "$status" 2>/dev/null)
+  fi
+  if [ -n "$stage" ] && [ "$stage" != stage2 ]; then why="/etc/rpi-issue says $stage"; fi
+  if [ -n "$pkgs" ]; then why="${why:+$why; }desktop packages installed: $pkgs"; fi
+  if [ -n "$why" ]; then echo "$why"; return 1; fi
+  if [ ! -r "$issue" ]; then echo "no readable /etc/rpi-issue"; return 2; fi
+  if [ -z "$stage" ]; then echo "no pi-gen stage in /etc/rpi-issue"; return 2; fi
+  if [ ! -f "$status" ] || [ ! -r "$status" ]; then echo "could not read dpkg's package list"; return 2; fi
+  return 0
+}
+
 sterile_check() {
   local R="${1%/}" B="${2%/}" D home h f u st C BASE
   _SC_N=0; _SC_R="$R"

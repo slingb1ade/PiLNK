@@ -18,8 +18,12 @@
 # release, and that release is exactly the build clone's commit: an image can
 # only be built from a signed release. The app clone is put on that commit.
 #
+# Also refused (#823) unless the card is Raspberry Pi OS Lite: /etc/rpi-issue
+# says pi-gen stage2 and no lightdm / wayvnc / rpd-* package is installed.
+#
 # Test hooks: PILNK_ROOT (prefix for installed files), PILNK_OS_RELEASE,
-# PILNK_NM_STATE (NetworkManager's state folder).
+# PILNK_NM_STATE (NetworkManager's state folder), PILNK_RPI_ISSUE,
+# PILNK_DPKG_STATUS.
 set -u
 
 die() { echo "pilnk-image-build: $*" >&2; exit 1; }
@@ -37,6 +41,17 @@ codename="$(. "$OSREL" 2>/dev/null; echo "${VERSION_CODENAME:-}")"
 
 arch="$(dpkg --print-architecture 2>/dev/null)"
 [ "$arch" = arm64 ] || die "this must be 64-bit (arm64); found '${arch:-unknown}'. Re-flash with Raspberry Pi OS Lite 64-bit."
+
+# #823: Raspberry Pi OS with desktop adds a login screen and VNC server keys that
+# must never reach an image.
+# shellcheck source=sterile-checks.sh
+. "$HERE/sterile-checks.sh" || die "cannot load $HERE/sterile-checks.sh"
+base_why="$(pilnk_desktop_base "${PILNK_RPI_ISSUE:-/etc/rpi-issue}" "${PILNK_DPKG_STATUS:-/var/lib/dpkg/status}")"
+case $? in
+  0) ;;
+  1) die "this build card was written from Raspberry Pi OS with desktop ($base_why). A build card must be Raspberry Pi OS Lite 64-bit. In Inkpot pick the image whose name ends in -lite, write the card again, and start from RUNBOOK section 1." ;;
+  *) die "cannot show this card is Raspberry Pi OS Lite ($base_why). A build card must be written from Raspberry Pi OS Lite 64-bit (the image whose name ends in -lite). Nothing was built." ;;
+esac
 
 if command -v rtl_test >/dev/null 2>&1 && timeout 3 rtl_test 2>&1 | grep -qE 'SN: [0-9A-Za-z]+'; then
   die "an RTL-SDR dongle is plugged in. Unplug the Pi4's dongles first."

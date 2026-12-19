@@ -1784,10 +1784,11 @@ def get_stats_payload():
 
 
 def _receiver_rates_now():
-    """msgs_min / pos_min for the ping (#853); both None when unknown."""
+    """msgs_min / pos_min (#853) and gain_db / strong_min (#826) for the ping;
+    each None when unknown."""
     if _receiver_rates is None:
-        return {'msgs_min': None, 'pos_min': None}
-    return _receiver_rates.read_rates(
+        return {'msgs_min': None, 'pos_min': None, 'gain_db': None, 'strong_min': None}
+    return _receiver_rates.read_receiver(
         os.path.join(os.path.dirname(DUMP1090_AIRCRAFT_JSON), 'stats.json'))
 
 

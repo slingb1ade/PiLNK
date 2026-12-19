@@ -14,6 +14,8 @@
 <script src="/static/aircraft-shapes.js"></script>
 <!-- Traffic tab filter chips: DOM JETS / DOM PROPS / INTL / GA / HELI / MIL (static/traffic-filter.js) -->
 <script src="/static/traffic-filter.js?v=tf1"></script>
+<!-- Heard, no position: aircraft the receiver hears that have no position right now (#826, static/heard-nopos.js) -->
+<script src="/static/heard-nopos.js?v=hnp1"></script>
 <script src="/static/datalink-card.js?v=dl5"></script>
 <script src="/static/arrival-paths.js?v=ap8"></script>
 <script defer src="/static/datalink-board.js?v=b6"></script>
@@ -347,6 +349,8 @@
              color:var(--text-dim);opacity:0.9;letter-spacing:0.01em;}
   .route-suspect{color:#f59e0b !important;opacity:1;}
   .no-flights{color:var(--text-dim);font-size:0.67rem;padding:8px 0;}
+  #heardNoPos{font-size:0.62rem;color:var(--text-dim);padding:4px 2px;line-height:1.35;border-bottom:1px solid var(--border,rgba(128,128,128,.25));}
+  #heardNoPos b{font-weight:600;letter-spacing:.04em;}
   /* Airport tab */
   .search-wrap{padding:14px;border-bottom:1px solid var(--border);flex-shrink:0;}
   .search-input-row{display:flex;gap:6px;}
@@ -1624,6 +1628,7 @@
               <button class="sort-pill tf-pill" id="tf-heli" title="Helicopters" onclick="setTrafficFilter('heli')">HELI <span class="tf-n"></span></button>
               <button class="sort-pill tf-pill" id="tf-mil" title="Military aircraft" onclick="setTrafficFilter('mil')">MIL <span class="tf-n"></span></button>
           </div>
+          <div id="heardNoPos" style="display:none;" title="Your receiver hears these aircraft but has no position for them right now, so they are not on the map or in the list. A very close aircraft can overload the receiver: (strong) means its signal is at the top of the receiver's range."></div>
           <div id="flightList"><div class="no-flights">Loading aircraft...</div></div>
         </div>
       </div>
@@ -6277,9 +6282,21 @@ function nocsKey(a){
   return a;
 }
 
+// #826 Heard, no position: aircraft the receiver hears that have no position right now.
+// They are left out of the list and the map, so a very close aircraft that overloads
+// the receiver would otherwise just vanish. Rules in static/heard-nopos.js.
+function hnpPaint(aircraft){
+  var box=document.getElementById('heardNoPos'); if(!box||!window.HeardNoPos) return;
+  var items=HeardNoPos.list(aircraft);
+  if(!items.length){ box.style.display='none'; box.innerHTML=''; return; }
+  box.innerHTML='<b>HEARD, NO POSITION \u00b7 '+items.length+'</b> '+watchEsc(HeardNoPos.summary(items,6));   // labels are checked text, escaped anyway
+  box.style.display='block';
+}
+
 function updateFlights(){
   if(document.hidden) return;   // skip the whole tick when the display is blanked / tab backgrounded
   fetch('/flights').then(function(r){return r.json();}).then(function(data){
+    hnpPaint(data.aircraft);   // #826: heard but no position (before the empty-list return below)
     var ac=(data.aircraft||[]).filter(function(a){return a.lat&&a.lon;}).map(nocsKey).filter(Boolean);
     document.getElementById('hdr-count').textContent=ac.length+' AIRCRAFT';
     var seen={};

@@ -67,6 +67,62 @@ class Rates(unittest.TestCase):
         self.assertEqual(self.r.read_rates(p), {'msgs_min': 7450.0, 'pos_min': 420.0})
 
 
+def fa_rf(strong=12, gain=49.6, **kw):
+    sj = fa(**kw)
+    sj['last1min']['local'].update({'strong_signals': strong, 'gain_db': gain, 'peak_signal': -1.2})
+    return sj
+
+
+class RF(unittest.TestCase):
+    """#826: gain and strong-signal count ride in the ping so the fleet's
+    overload picture can be surveyed (close aircraft dropping off the dash)."""
+    def setUp(self):
+        import receiver_rates
+        self.r = receiver_rates
+
+    def test_gain_and_strong_from_last1min_local(self):
+        self.assertEqual(self.r.rf_from_stats(fa_rf()), {'gain_db': 49.6, 'strong_min': 12.0})
+
+    def test_strong_scaled_like_messages(self):
+        self.assertEqual(self.r.rf_from_stats(fa_rf(strong=5, end=1030.0))['strong_min'], 10.0)
+
+    def test_tiny_window_strong_is_none_but_gain_kept(self):
+        # gain is a setting, not a count: a short window does not change it
+        self.assertEqual(self.r.rf_from_stats(fa_rf(end=1002.0)), {'gain_db': 49.6, 'strong_min': None})
+
+    def test_top_level_gain_when_local_has_none(self):
+        sj = fa_rf(); del sj['last1min']['local']['gain_db']; sj['gain_db'] = 42.1
+        self.assertEqual(self.r.rf_from_stats(sj)['gain_db'], 42.1)
+
+    def test_local_gain_wins_over_top_level(self):
+        sj = fa_rf(); sj['gain_db'] = 42.1
+        self.assertEqual(self.r.rf_from_stats(sj)['gain_db'], 49.6)
+
+    def test_total_block_never_used(self):
+        sj = fa_rf(); sj['total']['local'] = {'strong_signals': 999, 'gain_db': 1.0}; del sj['last1min']
+        self.assertEqual(self.r.rf_from_stats(sj), {'gain_db': None, 'strong_min': None})
+
+    def test_bad_values_are_none(self):
+        for bad in (True, 'x', float('nan'), float('inf'), None, [1], {}):
+            sj = fa_rf(strong=bad, gain=bad)
+            self.assertEqual(self.r.rf_from_stats(sj), {'gain_db': None, 'strong_min': None}, repr(bad))
+
+    def test_negative_strong_is_none(self):
+        self.assertIsNone(self.r.rf_from_stats(fa_rf(strong=-1))['strong_min'])
+
+    def test_not_a_dict(self):
+        for bad in (None, [], 'x', 5, {'last1min': 'x'}, {'last1min': {'local': 'x'}}):
+            self.assertEqual(self.r.rf_from_stats(bad), {'gain_db': None, 'strong_min': None})
+
+    def test_read_receiver_one_read_all_four(self):
+        d = tempfile.mkdtemp(); p = os.path.join(d, 'stats.json')
+        json.dump(fa_rf(), open(p, 'w'))
+        self.assertEqual(self.r.read_receiver(p), {'msgs_min': 7450.0, 'pos_min': 420.0, 'gain_db': 49.6, 'strong_min': 12.0})
+        open(p, 'w').write('{not json')
+        self.assertEqual(self.r.read_receiver(p), {'msgs_min': None, 'pos_min': None, 'gain_db': None, 'strong_min': None})
+        self.assertEqual(self.r.read_receiver(os.path.join(d, 'nope')), {'msgs_min': None, 'pos_min': None, 'gain_db': None, 'strong_min': None})
+
+
 PRELUDE = '''
 import json, os, sys
 import app
@@ -102,6 +158,14 @@ class Ping(unittest.TestCase):
         r = run("p = app.get_stats_payload(); out(m=p.get('msgs_min', 'ABSENT'), q=p.get('pos_min', 'ABSENT'), n=sorted(p))")
         self.assertEqual((r['m'], r['q']), (None, None))
         self.assertIn('hour_counts', r['n'])
+
+    def test_payload_carries_gain_and_strong(self):
+        r = run("p = app.get_stats_payload(); out(g=p.get('gain_db', 'ABSENT'), s=p.get('strong_min', 'ABSENT'))", stats=fa_rf())
+        self.assertEqual(r, {'g': 49.6, 's': 12.0})
+
+    def test_payload_null_gain_when_no_stats_json(self):
+        r = run("p = app.get_stats_payload(); out(g=p.get('gain_db', 'ABSENT'), s=p.get('strong_min', 'ABSENT'))")
+        self.assertEqual(r, {'g': None, 's': None})
 
 
 if __name__ == '__main__':
